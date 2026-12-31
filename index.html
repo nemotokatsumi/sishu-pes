@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/pyodide/; worker-src 'self'; connect-src 'self' https://cdn.jsdelivr.net/pyodide/; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<title>イラストから刺しゅうデータ</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header class="top">
+  <h1>イラストから刺しゅうデータ</h1>
+  <button id="again" class="plain" type="button" hidden>別の絵にする</button>
+</header>
+
+<main>
+  <section id="s-pick" hidden>
+    <div id="drop" class="drop">
+      <p class="lead">犬の顔のイラストを選ぶと、PES とできあがりの予想図を作ります。</p>
+      <label class="main" for="file">イラストを選ぶ</label>
+      <input id="file" type="file" accept="image/png,image/jpeg,image/webp" class="sr">
+      <p class="note">PNG・JPEG・WebP、20MB まで。1枚に1分ほどかかります。はじめて開いたときは、準備にもう少しかかります。</p>
+    </div>
+    <div class="tips">
+      <h2>きれいにできる絵</h2>
+      <ul>
+        <li>正面を向いた顔で、色がべた塗りのもの</li>
+        <li>背景が 1 色のもの。白い犬は、背景をうすい水色にする</li>
+      </ul>
+      <h2>まだ苦手な絵</h2>
+      <ul>
+        <li>写真や、写真のように細かく描いた絵</li>
+        <li>文字や枠が入った絵</li>
+      </ul>
+      <p class="note">絵は、お使いのパソコンの中だけで処理します。どこにも送られず、ページを閉じると消えます。スマホではメモリが足りず止まることがあるので、パソコンがおすすめです。</p>
+    </div>
+  </section>
+
+  <section id="s-work" hidden>
+    <div class="cols">
+      <div class="stage">
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" data-tab="preview" aria-selected="true">できあがりの予想</button>
+          <button type="button" role="tab" data-tab="parts" aria-selected="false">部品を直す</button>
+        </div>
+        <div id="v-preview" class="view"><img id="preview" alt="できあがりの予想図"></div>
+        <div id="v-parts" class="view" hidden>
+          <div class="tools" role="group" aria-label="道具">
+            <button type="button" data-tool="pick" aria-pressed="true">選ぶ</button>
+            <button type="button" data-tool="flow" aria-pressed="false">毛の向き</button>
+            <button type="button" data-tool="cut" aria-pressed="false">線で切る</button>
+          </div>
+          <p id="hint" class="note"></p>
+          <div id="canvas"></div>
+        </div>
+      </div>
+
+      <div class="side">
+        <div id="p-result">
+          <a id="save" class="main" download="sishu.pes" href="#">PES を受け取る</a>
+          <dl id="facts" class="facts"></dl>
+          <ul id="warn" class="warn"></ul>
+          <div class="field">
+            <label for="size">長いほうの辺 <output id="size-v"></output></label>
+            <input id="size" type="range" min="40" max="150" step="1" value="70">
+          </div>
+          <div class="field">
+            <label for="merge">糸の色をまとめる <output id="merge-v"></output></label>
+            <input id="merge" type="range" min="0" max="3" step="1" value="0">
+          </div>
+          <details>
+            <summary>くわしい設定</summary>
+            <div class="field"><label for="density">密度（刺しゅうPRO の数字） <output id="density-v"></output></label><input id="density" type="range" min="3.5" max="6" step="0.1" value="5"></div>
+            <div class="field"><label for="hair">毛 1 針の長さ <output id="hair-v"></output></label><input id="hair" type="range" min="2.4" max="6" step="0.2" value="4.4"></div>
+            <div class="field"><label for="bed">下縫いの間隔 <output id="bed-v"></output></label><input id="bed" type="range" min="0.4" max="1.2" step="0.02" value="0.52"></div>
+            <div class="field row"><label for="fabric">予想図の生地の色</label><input id="fabric" type="color" value="#7b7c7f"></div>
+            <div class="field row"><label for="old">古いミシン用の PES にする</label><input id="old" type="checkbox"></div>
+          </details>
+          <button id="redo" class="second" type="button" disabled>この設定で作り直す</button>
+          <details id="threads"><summary>縫う順番と糸の色</summary><ol id="order"></ol><p class="note">番号は、ブラザーの糸の中でいちばん近いものです。手持ちの糸は、丸の色に合わせて選んでください。</p></details>
+        </div>
+        <div id="p-part" hidden>
+          <div id="none" class="note">直したいところを、絵の上で押してください。</div>
+          <div id="one" hidden>
+            <h2 id="one-name"></h2>
+            <p class="note">これは何ですか。</p>
+            <div id="kinds" class="kinds"></div>
+            <div class="field row"><label for="color">糸の色</label><input id="color" type="color"></div>
+            <button id="twin" class="plain" type="button">反対側も同じにする</button>
+            <button id="reset" class="plain" type="button">この部品を元に戻す</button>
+          </div>
+          <button id="apply" class="main" type="button" disabled>この直しで作り直す</button>
+          <button id="undo" class="plain" type="button" disabled>ひとつ戻す</button>
+        </div>
+      </div>
+    </div>
+    <p class="note foot">予想図は画面上の絵です。布の縮みや糸の張りは入っていません。本番の前に、同じ布で試し縫いをしてください。</p>
+  </section>
+</main>
+
+<div id="busy" class="busy" hidden role="status"><div class="spool"></div><p id="busy-t"></p></div>
+<div id="toast" class="toast" role="alert" hidden></div>
+<script src="./app.js"></script>
+</body>
+</html>
