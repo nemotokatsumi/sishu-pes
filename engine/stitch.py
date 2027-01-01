@@ -18,6 +18,7 @@ from .geometry import Rows, Travel, ray, resample, skeleton_paths, smooth_path
 MM = PX_PER_MM
 THREADS = {40: (0.4, 1.0), 60: (0.28, 0.85)}  # 番手: (見た目の太さ mm, 毛の間隔をふつうの糸の何倍にするか)
 MAX_SATIN_MM = 7.0   # サテン1針の上限
+SEAM_ROWS = 1       # 広いサテンの区画の境目で重ねる行の数
 MAX_COLUMN_MM = 6.0  # これより太い帯はタタミにする
 
 
@@ -32,6 +33,7 @@ class Opt:
     underlay: bool = True
     edge_pin: bool = True         # 面のふちのすぐ内側に 1 針置く
     round_ends: bool = False       # 丸い形の端を、短い針まで使って丸く縫う
+    split: float = 0.0            # 広いサテンで、途中に針を落とす間隔 mm。0 なら落とさない
     per_color: dict = field(default_factory=dict)
 
 
@@ -219,6 +221,10 @@ def satin_points(col, o: Opt, start: np.ndarray | None) -> np.ndarray:
 
 def fill_rows(R: Rows, sec, o: Opt, stitch: float, flip_v: bool, flip_u: bool, pull: float, satin: bool) -> list:
     rows = sec[::-1] if flip_v else sec
+    if satin and o.split and np.mean([e - s for _, s, e in rows]) > 3 * MM:  # ジグザグの終わりは片側しか埋まらない。下の区画との境目にすき間が出ないよう、SEAM_ROWS 行だけ重ねる
+        k = 0 if flip_v else -1
+        more = [(rows[k][0] + j, *rows[k][1:]) for j in range(1, SEAM_ROWS + 1)]
+        rows = more[::-1] + rows if flip_v else rows + more
     L, need = stitch * MM, o.min_len * MM
     pts: list = []
     fwd = not flip_u
@@ -235,6 +241,12 @@ def fill_rows(R: Rows, sec, o: Opt, stitch: float, flip_v: bool, flip_u: bool, p
             s, e = c - need / 2, c + need / 2
         a, b = (s, e) if fwd else (e, s)
         if satin:  # ジグザグ。行ごとに片側ずつ打つ
+            if o.split and pts and abs(a - turn) > MAX_SATIN_MM * MM:  # 割りサテン。針落ちを行ごとにずらして、筋が出ないようにする
+                S, lo, hi = o.split * MM, min(a, turn) + 1.5 * MM, max(a, turn) - 1.5 * MM
+                g = np.arange(lo + (r * 0.618034 % 1) * S, hi, S)
+                q0, q1 = pts[-1], R.xy(a, r)
+                pts += [q0 + (q1 - q0) * (v - turn) / (a - turn) for v in (g if a > turn else g[::-1])]
+            turn = a
             pts.append(R.xy(a, r))
             fwd = not fwd
             continue
@@ -382,7 +394,7 @@ def sew_region(r: Region, o: Opt, cur, angle: float) -> list[np.ndarray]:
         if r.area > 25 and inset.any():
             segs = fill_region(inset.astype(bool), o, angle + 90, 2.6, 3.8, 0, cur, trav)
             out = _join(out, segs, trav)
-            cur = out[-1][-1]
+            cur = out[-1][-1] if out else cur
     top = fill_region(r.mask, o, angle, o.density / 2, o.tatami_len, o.pull, cur, trav, satin)
     return [np.array(split_long(s, MAX_SATIN_MM + 1.0)) for s in _join(out, top, trav)]
 

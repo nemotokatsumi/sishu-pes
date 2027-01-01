@@ -111,6 +111,8 @@ def sew(d: Path, ask: dict) -> dict:
     _, col, _ = stitch.segments(pat)
     spots, _ = density(pat, widths(pes, colors_of(pat, col)))
     warn = list(rep["warnings"])
+    if rep.get("wide_satin_mm"):
+        warn.append(f"サテンにした面のうち {len(rep['wide_satin_mm'])} か所は幅が広く、糸がいちばん長い所で約 {max(rep['wide_satin_mm']):.0f}mm になります。浮かないように、途中にも針を落としました（割りサテン）。")
     if rep["threads_used"] > 14:
         warn.append(f"糸が {rep['threads_used']} 色あります。「糸の色をまとめる」を強くすると減ります。")
     return {"size_mm": rep["size_mm"], "stitches": rep["stitches"], "trims": rep["trims"], "threads": rep["threads_used"], "changes": rep["color_blocks"] - 1,

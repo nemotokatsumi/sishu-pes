@@ -20,6 +20,7 @@ KINDS = {  # 画面に出す名前
     "cheek": "ほお", "tongue": "舌", "bow": "リボン", "line": "細い線", "flat": "平らな面", "skip": "縫わない",
 }
 FUR = ("fur", "ear", "paw")
+FIXED = ("line", "mouth", "glint", "skip")  # 縫い方(サテン・畳縫い)と角度を選べないもの
 BLACK, WHITE = "#17130F", "#FFFFFF"
 
 
@@ -41,6 +42,11 @@ def clean_labels(asked: dict, ids: set) -> dict:
             f = np.array([[float(a), float(b)] for a, b in f])
             if np.isfinite(f).all() and np.linalg.norm(f[-1] - f[0]) > 20:
                 q["flow"] = np.clip(f, -200, 3000).tolist()
+        if v.get("stitch") in ("satin", "tatami") and v["kind"] not in FIXED:
+            q["stitch"] = v["stitch"]
+            a = v.get("angle")
+            if isinstance(a, (int, float)) and np.isfinite(a):
+                q["angle"] = float(-a % 180)  # 画面の角度は左回り(45 = 右上がり)、縫うほうは y が下向きなので逆
         out[int(k)] = q
     return out
 
@@ -192,6 +198,15 @@ def build(pic: Picture, labels: dict, tune: dict | None = None) -> dict:
 
     parts = []
 
+    def own(i, angle=90.0, own="base"):
+        """この領域に、画面で選んだ縫い方と角度。選んでいなければ空。"""
+        v = lab.get(i, {})
+        return {"how": "satin" if v["stitch"] == "satin" else "fill", "angle": v.get("angle", angle), "own": own} if v.get("stitch") else {}
+
+    def first(rs):
+        """まとめて縫う部品では、選んであるもののうち、いちばん大きい領域の指定を使う。"""
+        return next((own(r.id, own="top") for r in sorted(rs, key=lambda r: -r.area) if own(r.id)), {})
+
     def add(name, col, how, m=None, ids=(), **k):
         p, c = polys(m) if m is not None else ([], [])
         if m is not None and not p:
@@ -206,7 +221,7 @@ def build(pic: Picture, labels: dict, tune: dict | None = None) -> dict:
     group: dict = {}  # 同じ色・同じ流れのものは 1 つの部品にする
     for r in furs:
         flow = lab.get(r.id, {}).get("flow")
-        key = (color[r.id], K[r.id], r.id if K[r.id] != "fur" or flow else -1)
+        key = (color[r.id], K[r.id], r.id if K[r.id] != "fur" or flow or own(r.id) else -1)
         g = group.setdefault(key, len(group))
         layer[r.mask] = g
     skip = union(of("skip")) | (~pic.body)
@@ -225,16 +240,18 @@ def build(pic: Picture, labels: dict, tune: dict | None = None) -> dict:
         m = (layer == g) & ~big
         later = np.isin(layer, order[n + 1:]) | big
         col, k, rid = keys[g]
-        small = []
+        small, mine = [], own(rid)
         for q in comps(m, 200):
-            if width_of(q) < 1.15 * PX and k == "fur" and not lab.get(rid, {}).get("flow"):
+            if width_of(q) < 1.15 * PX and (mine or k == "fur" and not lab.get(rid, {}).get("flow")):
                 small.append(q)  # 細すぎて毛の面にできない所は、線で縫う
         for q in small:
             m = m & ~q
         grown = m | (cv2.dilate(m.astype(np.uint8), disc(tune["grow_mm"] * PX)).astype(bool) & later & pic.body)
         flow = lab.get(rid, {}).get("flow") if rid >= 0 else None
         if m.any():
-            if k == "fur" and flow is None:
+            if mine:
+                add({"fur": "毛", "ear": "耳", "paw": "前足"}[k], col, m=grown, **mine)
+            elif k == "fur" and flow is None:
                 add("毛", col, "radial", grown)
             else:
                 if flow:
@@ -246,15 +263,15 @@ def build(pic: Picture, labels: dict, tune: dict | None = None) -> dict:
     for col, ms in same.items():
         strokes(parts, "毛の線", col, ms, at, PX, w)
     for r in of("flat"):
-        add("平らな面", color[r.id], "fill", fill(r.mask), angle=lab.get(r.id, {}).get("angle", 90))
+        add("平らな面", color[r.id], m=fill(r.mask), **{"how": "fill", "angle": 90, **own(r.id)})
     for r in of("cheek"):
-        add("ほお", color[r.id], "satin", fill(r.mask))
+        add("ほお", color[r.id], m=fill(r.mask), **{"how": "satin", **own(r.id, own="top")})
     t = of("tongue")
     if t:
-        add("舌", color[max(t, key=lambda r: r.area).id], "fill", fill(morph(union(t), cv2.MORPH_CLOSE, 0.006 * w)))
+        add("舌", color[max(t, key=lambda r: r.area).id], m=fill(morph(union(t), cv2.MORPH_CLOSE, 0.006 * w)), **{"how": "fill", **first(t)})
     b = of("bow")
     if b:
-        ribbon(add, union(b), b, color, w)
+        ribbon(add, union(b), b, color, w, own, tune["grow_mm"] * PX)
     lines: dict = {}
     for r in sorted(of("line"), key=lambda r: -r.area):  # 近い色の線は 1 本にまとめる
         c = next((h for h in lines if np.linalg.norm(lab_of(h) - lab_of(color[r.id])) < 16), color[r.id])
@@ -276,13 +293,13 @@ def build(pic: Picture, labels: dict, tune: dict | None = None) -> dict:
         e = cv2.fillConvexPoly(np.zeros(e.shape, np.uint8), cv2.convexHull(np.vstack(cs)), 1).astype(bool)
         if e.sum() < 4 * (0.5 * PX) ** 2:
             continue
-        add("目", BLACK if lab_of(color[r.id])[0] < 12 else color[r.id], "satin", e)
+        add("目", BLACK if lab_of(color[r.id])[0] < 12 else color[r.id], m=e, **{"how": "satin", **own(r.id, own="top")})
         r._eye = e
     if noses:
         nose_m = morph(nose_m, cv2.MORPH_CLOSE, 0.012 * w)
         nm = nose_m if not of("glint") else fill(nose_m | (union(of("glint")) & cv2.dilate(nose_m.astype(np.uint8), disc(4)).astype(bool)))
         c = color[max(noses, key=lambda r: r.area).id]
-        add("鼻", BLACK if lab_of(c)[0] < 12 else c, "satin", nm)
+        add("鼻", BLACK if lab_of(c)[0] < 12 else c, m=nm, **{"how": "satin", **first(noses)})
     g = of("glint")
     if g:
         ps = []
@@ -401,7 +418,7 @@ def paw_flow(m):
     return [np.array([(v, y.min()), (v, y.max())], float) for v in np.linspace(x.min(), x.max(), 5)]
 
 
-def ribbon(add, m, rs, color, w):
+def ribbon(add, m, rs, color, w, own=lambda i: {}, grow=0.0):
     """リボン: 左右の羽と結び目に分ける。影は細い線かサテンで重ねる。"""
     main = max(rs, key=lambda r: r.area)
     m = morph(fill(morph(m, cv2.MORPH_CLOSE, 0.012 * w)), cv2.MORPH_OPEN, 0.004 * w)
@@ -414,16 +431,34 @@ def ribbon(add, m, rs, color, w):
     half = 0.105 * W
     col = np.arange(m.shape[1])
     knot = m & (np.abs(col - c) < half)
+    shade = [r for r in rs if r is not main and r.area > 0.02 * m.sum() and np.linalg.norm(lab_of(color[r.id]) - lab_of(color[main.id])) > 7]
+    face = [r for r in rs if not any(r is q for q in shade)]
+
+    def lay(name, q, **k):
+        """縫い方を選んだ領域だけ、別の部品に分けて縫う。"""
+        if not any(own(r.id) and (r.mask & q).any() for r in face):
+            add(name, color[main.id], m=q, **k)
+            return
+        at, rest = np.full(q.shape, -1, np.int32), 1 << 20
+        for r in face:
+            at[r.mask & q] = r.id if own(r.id) else rest
+        at = nearest_fill(at, q & (at < 0))
+        ids = sorted({int(v) for v in np.unique(at[q])} - {-1}, key=lambda v: (v != rest, v))
+        for n, v in enumerate(ids):
+            p = q & (at == v)
+            p |= cv2.dilate(p.astype(np.uint8), disc(grow)).astype(bool) & q & np.isin(at, ids[n + 1:])
+            add(name, color[main.id] if v == rest else color[v], m=p, **{**k, **({} if v == rest else own(v))})
+
     for side, ang in ((col < c - half - 4, -6), (col > c + half + 4, 6)):
-        add("リボン", color[main.id], "fill", m & side, angle=ang)
+        lay("リボン", m & side, how="fill", angle=ang)
     # 影
     for r in rs:
-        if r is not main and r.area > 0.02 * m.sum() and np.linalg.norm(lab_of(color[r.id]) - lab_of(color[main.id])) > 7:
+        if any(r is q for q in shade):
             q = r.mask & ~knot
             for v in comps(q, 250):
                 if width_of(v) > 0.018 * w:
-                    add("リボンの影", color[r.id], "satin", v)
-    add("リボンの結び目", color[main.id], "satin", knot, angle=90)
+                    add("リボンの影", color[r.id], m=v, **{"how": "satin", **own(r.id)})
+    lay("リボンの結び目", knot, how="satin", angle=90)
 
 
 def to_json(spec) -> str:

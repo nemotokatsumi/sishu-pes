@@ -77,6 +77,7 @@ class Part:
     guides: list = field(default_factory=list) # 毛の流れを決める線(付け根から毛先へ)。radial では放射の向きをその近くだけ曲げる
     widths: list = field(default_factory=list) # ribbon の線の幅(line の点ごと)
     zone: list = field(default_factory=list)   # guides をきかせる範囲(空なら全体)
+    own: str = ""                              # 画面で縫い方を選んだ面。base = 上に重なる所を抜く / top = 抜かない(目・鼻・ほお・舌)
 
 
 # ---- 型 ----------------------------------------------------------------------
@@ -705,7 +706,43 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
             segs_all += st._join([list(s) for s in under], [list(s) for s in hair], trav) if under else hair
         wr.emit([np.array(st.split_long(list(s), 7.0)) for s in segs_all if len(s)])
 
+    wide_satin = []  # 画面で選んだサテンのうち、幅が広くて途中で針を落とした面の、いちばん長い糸(mm)
+
+    def chosen(i, p, poly):
+        """画面で縫い方と角度を選んだ面。広いサテンは、糸が長く浮かないよう、途中に散らして針を落とす(割りサテン)。"""
+        m = mask([poly])
+        if p.cut:
+            m &= ~mask(p.cut)
+        if p.own == "base" or p.how != "satin":
+            m &= ~hidden(i)
+            for q in over[i + 1:]:
+                if q.how == "radial":
+                    m &= ~cover(q, 0.4)
+        n, cc, stt, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+        for j in range(1, n):
+            if stt[j, 4] < 0.8 * MM * MM:
+                continue
+            r = st.Region(0, cc == j, "satin_fill" if p.how == "satin" else "tatami")
+            r.area = r.mask.sum() / MM ** 2
+            if p.how != "satin":
+                wr.emit(st.sew_region(r, o, wr.cur, p.angle))
+                continue
+            R = st.Rows(r.mask, p.angle, 0.5 * MM, 3)
+            long = max((e - s for sec in R.sections for _, s, e in sec), default=0) / MM
+            if long > st.MAX_SATIN_MM:
+                wide_satin.append(long)
+            side = (5, 1) if min(p.angle % 180, 180 - p.angle % 180) < 45 else (1, 5)  # 糸と直角のほうへ少し広げる
+            r.mask = cv2.dilate(r.mask.astype(np.uint8), np.ones(side, np.uint8)).astype(bool)
+            cur = wr.cur
+            if cur is not None and not r.mask[int(np.clip(cur[1], 0, H - 1)), int(np.clip(cur[0], 0, W - 1))]:
+                cur = None
+            keep, wr.min_len = wr.min_len, min(wr.min_len, 0.5)
+            wr.emit(st.sew_region(r, replace(o, round_ends=p.own == "top", split=5.5, min_len=min(o.min_len, 0.5)), cur, p.angle))
+            wr.min_len = keep
+
     def flat(i, p, poly):
+        if p.own:
+            return chosen(i, p, poly)
         r = st.Region(0, mask([poly]), "satin_fill" if p.how == "satin" else "tatami")
         r.area = r.mask.sum() / MM ** 2
         if p.how == "satin":  # 縦に渡す糸は左右の端が欠けて見えるので、横へ少し広げておく
@@ -808,4 +845,4 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
                 flat(i, p, q)
     side = {"transform": tf, "work_size": [W, H], "max_colors": max_colors, "fur": None, "thread_mm": {},
             "fabric": spec["colors"]["fabric"], "fabric_outline_work_px": (np.round(at(offset(c, WIDE / 2 + 12)), 1) if c is not None else np.array([[-300, -300], [W + 300, -300], [W + 300, H + 300], [-300, H + 300]])).tolist(), "face": spec}
-    return wr.save(out, blueprint, side, pes_version, hoop)
+    return {**wr.save(out, blueprint, side, pes_version, hoop), "wide_satin_mm": [round(v, 1) for v in wide_satin]}
