@@ -3,7 +3,7 @@ const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAl
 const NS = 'http://www.w3.org/2000/svg';
 const HINT = {
   pick: '直したいところを押してください。色のついた線は、もう直したところです。',
-  flow: '毛の面を押したまま、付け根から毛先へなぞってください。',
+  flow: '面を押したまま、糸を流したい向きへなぞってください。毛は、付け根から毛先へ。',
   cut: '分けたい面の、端から端まで線を引いてください。'
 };
 const MERGE = [5, 9, 14, 20], MERGE_T = ['しない', '少し', 'ほどほど', '強く'];
@@ -126,6 +126,9 @@ async function redo() {
 function touched() { dirty = true; $('#redo').disabled = $('#apply').disabled = false; $('#undo').disabled = !past.length; }
 
 /* ---- 部品を直す ---- */
+const FUR = ['fur', 'ear', 'paw'], FIXED = ['line', 'mouth', 'glint', 'skip']; // FIXED は縫い方を選べない
+const LONG = 7; // サテンの糸がこれ(mm)より長くなる所は、途中にも針を落とす
+const own = L => L.stitch && !FIXED.includes(L.kind);
 const label = id => edits[id] || pic.labels[id] || { kind: 'fur' };
 const region = id => pic.regions.find(r => r.id === id);
 const kindName = k => pic.kinds[k].replace(/（.*/, '');
@@ -141,9 +144,10 @@ function draw() {
     p.append(el('title', {}, kindName(L.kind)));
     svg.append(p);
   }
+  for (const r of pic.regions) if (own(label(r.id))) svg.append(...hatch(r, label(r.id)));
   for (const r of pic.regions) {
-    const f = label(r.id).flow;
-    if (f) svg.append(...arrow(f));
+    const L = label(r.id);
+    if (L.flow && !own(L) && FUR.includes(L.kind)) svg.append(...arrow(L.flow));
   }
   const live = el('g', { id: 'live' });
   svg.append(live);
@@ -159,6 +163,80 @@ function arrow(f) {
   return [el('path', { d, fill: 'none', stroke: '#fff', 'stroke-width': 13, 'stroke-linecap': 'round', 'pointer-events': 'none' }),
     el('path', { d, fill: 'none', stroke: '#c2571a', 'stroke-width': 6, 'stroke-linecap': 'round', 'pointer-events': 'none' })];
 }
+/* 選んだ縫い方を、糸の向きのしま模様で見せる。サテンは通った線、畳縫いはレンガのような切れ目 */
+function hatch(r, L) {
+  const id = 'h' + r.id, d = L.stitch === 'satin' ? 'M0 5H48M0 17H48' : 'M0 5H40M-16 17H16M24 17H56';
+  const line = (c, w) => el('path', { d, fill: 'none', stroke: c, 'stroke-width': w });
+  return [el('pattern', { id, width: 48, height: 24, patternUnits: 'userSpaceOnUse', patternTransform: `rotate(${-L.angle})` }, line('#fff', 5), line('#1f5f7a', 2.5)),
+    el('path', { d: dOf(r.poly), 'fill-rule': 'evenodd', fill: `url(#${id})`, 'fill-opacity': 0.7, class: 'hatch' })];
+}
+/* 面を角度 deg の糸で横切る長さ(mm)を、短い順に */
+function spans(r, deg) {
+  const t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t), mm = +$('#size').value / (Math.max(pic.w, pic.h) - 48);
+  const P = r.poly.map(p => p.map(([x, y]) => [x * c - y * s, x * s + y * c])), ys = P.flat().map(q => q[1]);
+  const lo = Math.min(...ys), hi = Math.max(...ys), out = [];
+  for (let i = 0; i < 60; i++) {
+    const y = lo + (hi - lo) * (i + 0.5) / 60, xs = [];
+    for (const p of P) {
+      p.forEach((a, k) => {
+        const b = p[(k + 1) % p.length];
+        if ((a[1] <= y) !== (b[1] <= y)) xs.push(a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]));
+      });
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) out.push((xs[k + 1] - xs[k]) * mm);
+  }
+  return out.sort((a, b) => a - b);
+}
+/* はじめの角度: サテンは糸がいちばん短くなる向き、畳縫いは 45 度 */
+function firstAngle(r, stitch) {
+  if (stitch !== 'satin') return 45;
+  let best = 90, least = Infinity;
+  for (let a = 0; a < 180; a += 15) {
+    const v = spans(r, a), m = v[Math.floor(v.length * 0.9)] || 0;
+    if (m < least - 0.2) { least = m; best = a; }
+  }
+  return best;
+}
+function sewPanel(L, r) {
+  const can = !FIXED.includes(L.kind), mine = own(L);
+  $('#sew-h').hidden = L.kind === 'skip';
+  $('#stitches').hidden = !can;
+  $$('[data-stitch]').forEach(b => b.setAttribute('aria-pressed', b.dataset.stitch === (mine ? L.stitch : '')));
+  $('#turn').hidden = !mine;
+  let t = '';
+  if (L.kind === 'glint') t = '光は小さいので、縫い方は選べません。';
+  else if (!can) t = L.kind === 'skip' ? '' : '線にそって縫うので、縫い方と角度は選べません。';
+  else if (!mine) t = FUR.includes(L.kind) ? '毛の流れにそって縫います。' : '絵に合わせて、縫い方と角度を決めます。';
+  else {
+    $('#angle').value = L.angle;
+    $('#hand').setAttribute('transform', `rotate(${-L.angle})`);
+    $('#dial').setAttribute('aria-valuenow', L.angle);
+    const long = spans(r, L.angle).pop() || 0, mm = long < 10 ? long.toFixed(1) : Math.round(long);
+    if (L.stitch === 'satin') {
+      t = long > LONG ? `糸がいちばん長い所で約 ${mm}mm になります。浮いて引っかからないように、途中にも針を落とします（割りサテン）。なめらかなつやがほしいときは、角度を変えるか、「線で切る」で面を細くしてください。`
+        : `糸はいちばん長い所で約 ${mm}mm です。途中で針を落とさずに、なめらかに縫えます。`;
+    } else if (long < 2.5) t = '細い面なので、サテンのほうがきれいに出ます。';
+  }
+  $('#sew-note').textContent = t;
+}
+function pickStitch(s) {
+  const L = label(on);
+  if (s === (own(L) ? L.stitch : '')) return;
+  edit(on, s ? { stitch: s, angle: own(L) ? L.angle : firstAngle(region(on), s) } : { stitch: undefined, angle: undefined });
+}
+/* 回している間は、しま模様だけを動かす。離すまでが 1 回ぶんの直し */
+let gripped = false, turning = false;
+function turnTo(v) {
+  const a = ((Math.round(v) % 180) + 180) % 180, L = label(on);
+  if (!own(L) || a === L.angle) return;
+  if (!turning) remember();
+  turning = gripped;
+  edits[on] = { ...L, angle: a };
+  const p = $('#h' + on);
+  if (p) p.setAttribute('patternTransform', `rotate(${-a})`);
+  sewPanel(edits[on], region(on)); touched();
+}
 function panel() {
   $('#none').hidden = on !== null; $('#one').hidden = on === null;
   if (on === null) return;
@@ -171,6 +249,7 @@ function panel() {
     b.onclick = () => edit(on, { kind: k });
     return b;
   }));
+  sewPanel(L, r);
   $('#twin').hidden = !twin(r);
   $('#reset').hidden = !edits[on];
 }
@@ -211,9 +290,12 @@ async function up() {
   const a = s.line[0], b = s.line[s.line.length - 1];
   if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 30) { draw(); return; }
   if (tool === 'flow') {
-    const k = label(s.id).kind;
-    if (!['fur', 'ear', 'paw'].includes(k)) { toast('毛の向きを描けるのは、毛・たれ耳・前足だけです。'); draw(); return; }
-    on = s.id; edit(s.id, { flow: s.line }); return;
+    const L = label(s.id);
+    if (FIXED.includes(L.kind)) { toast('ここは線にそって縫うか、小さいので、向きは選べません。'); draw(); return; }
+    on = s.id;
+    if (FUR.includes(L.kind) && !own(L)) { edit(s.id, { flow: s.line }); return; }
+    const deg = Math.round(Math.atan2(a[1] - b[1], b[0] - a[0]) * 180 / Math.PI);
+    edit(s.id, { stitch: own(L) ? L.stitch : ['bow', 'tongue', 'flat'].includes(L.kind) ? 'tatami' : 'satin', angle: (deg + 360) % 180 }); return;
   }
   remember(); cuts.push({ id: s.id, line: s.line });
   const n = pic.regions.length;
@@ -264,8 +346,22 @@ $('#twin').onclick = () => {
   const t = twin(region(on)); if (!t) return;
   const L = { ...label(on) };
   if (L.flow) L.flow = L.flow.map(([x, y]) => [Math.round(2 * t.x - x), y]);
+  if (own(L)) L.angle = (180 - L.angle) % 180;
   edit(t.q.id, L);
 };
+$$('[data-stitch]').forEach(b => { b.onclick = () => pickStitch(b.dataset.stitch); });
+function aim(e) { // 5 度きざみ
+  const b = $('#dial').getBoundingClientRect();
+  turnTo(Math.round(Math.atan2(b.top + b.height / 2 - e.clientY, e.clientX - b.left - b.width / 2) * 36 / Math.PI) * 5);
+}
+$('#dial').addEventListener('pointerdown', e => { e.preventDefault(); gripped = true; $('#dial').focus(); aim(e); });
+window.addEventListener('pointermove', e => { if (gripped) aim(e); });
+for (const t of ['pointerup', 'pointercancel']) window.addEventListener(t, () => { gripped = turning = false; });
+$('#dial').onkeydown = e => {
+  const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 15, PageDown: -15 }[e.key];
+  if (d) { e.preventDefault(); turnTo(label(on).angle + d); }
+};
+$('#angle').onchange = e => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) turnTo(v); e.target.value = label(on).angle; };
 $('#reset').onclick = () => { remember(); delete edits[on]; touched(); draw(); };
 $('#undo').onclick = undo;
 $('#apply').onclick = $('#redo').onclick = redo;

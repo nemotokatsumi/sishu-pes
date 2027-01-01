@@ -49,7 +49,7 @@
         <div id="v-parts" class="view" hidden>
           <div class="tools" role="group" aria-label="道具">
             <button type="button" data-tool="pick" aria-pressed="true">選ぶ</button>
-            <button type="button" data-tool="flow" aria-pressed="false">毛の向き</button>
+            <button type="button" data-tool="flow" aria-pressed="false">糸の向き</button>
             <button type="button" data-tool="cut" aria-pressed="false">線で切る</button>
           </div>
           <p id="hint" class="note"></p>
@@ -87,6 +87,25 @@
             <h2 id="one-name"></h2>
             <p class="note">これは何ですか。</p>
             <div id="kinds" class="kinds"></div>
+            <h2 id="sew-h">縫い方</h2>
+            <div id="stitches" class="kinds" role="group" aria-labelledby="sew-h">
+              <button type="button" data-stitch="">おまかせ</button>
+              <button type="button" data-stitch="satin">サテン</button>
+              <button type="button" data-stitch="tatami">畳縫い</button>
+            </div>
+            <div id="turn" class="turn">
+              <svg id="dial" viewBox="-60 -60 120 120" role="slider" tabindex="0" aria-label="糸の角度" aria-valuemin="0" aria-valuemax="179">
+                <circle r="56" class="rim"/>
+                <path class="ticks" d="M-56 0h8M48 0h8M0-56v8M0 48v8M-39.6-39.6l5.7 5.7M33.9 33.9l5.7 5.7M-39.6 39.6l5.7-5.7M33.9-33.9l5.7-5.7"/>
+                <g id="hand"><path d="M-44 0H44"/><circle cx="44" r="8"/><circle cx="-44" r="5"/></g>
+              </svg>
+              <div>
+                <label for="angle">糸の角度</label>
+                <span class="deg"><input id="angle" type="number" min="0" max="179" step="1" inputmode="numeric"> 度</span>
+                <p class="note">丸を回すか、数字を入れてください。0 が横、90 が縦です。</p>
+              </div>
+            </div>
+            <p id="sew-note" class="note" role="status"></p>
             <div class="field row"><label for="color">糸の色</label><input id="color" type="color"></div>
             <button id="twin" class="plain" type="button">反対側も同じにする</button>
             <button id="reset" class="plain" type="button">この部品を元に戻す</button>
