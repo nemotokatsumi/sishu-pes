@@ -1,6 +1,5 @@
 // 絵から PES を作る所。画面が固まらないように、別の係(Web Worker)で動かす。
 // 計算はすべてこのブラウザの中。絵もデータも外へは送らない。
-import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { astar } from './astar.js';
 
 globalThis.sishuAstar = astar;
@@ -20,7 +19,8 @@ async function get(p, kind = 'arrayBuffer') {
 
 const ready = (async () => {
   say('loading', { step: 1 });
-  py = await loadPyodide({ indexURL: globalThis.PY_DIR || CDN });
+  const { loadPyodide } = await import(`${CDN}pyodide.mjs`);
+  py = await loadPyodide({ indexURL: CDN });
   say('loading', { step: 2 });
   await py.loadPackage(['numpy', 'opencv-python', 'pillow'], { messageCallback() {} });
   say('loading', { step: 3 });
