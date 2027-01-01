@@ -8,7 +8,7 @@ const here = p => new URL(p, import.meta.url);
 const say = (type, more) => self.postMessage({ type, ...more });
 // Python 本体と画像の部品は、公式の配布元から読み込む(読み込むだけで、こちらからは何も送らない)
 const CDN = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
-const PY = ['blueprint', 'common', 'compare', 'dogface', 'fastmorph', 'fastpath', 'fur', 'geometry', 'job', 'parts', 'regions', 'render', 'stitch', 'traced'];
+const PY = ['common', 'compare', 'dogface', 'fastmorph', 'fastpath', 'fur', 'geometry', 'job', 'parts', 'regions', 'render', 'stitch'];
 const DIR = '/work/pic';
 let py, run;
 
