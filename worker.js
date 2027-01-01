@@ -3,6 +3,7 @@
 import { astar } from './astar.js';
 
 globalThis.sishuAstar = astar;
+globalThis.sishuStep = (done, total) => say('progress', { done, total });
 const here = p => new URL(p, import.meta.url);
 const say = (type, more) => self.postMessage({ type, ...more });
 // Python 本体と画像の部品は、公式の配布元から読み込む(読み込むだけで、こちらからは何も送らない)
@@ -12,7 +13,7 @@ const DIR = '/work/pic';
 let py, run;
 
 async function get(p, kind = 'arrayBuffer') {
-  const r = await fetch(here(p));
+  const r = await fetch(here(p), { cache: 'no-cache' }); // 新しくしたとき、古い部品と混ざらないように
   if (!r.ok) throw new Error(`${p} ${r.status}`);
   return r[kind]();
 }
@@ -35,7 +36,9 @@ sys.path.insert(0, "/app")
 from engine import fastmorph
 fastmorph.install()
 from engine import job
-from engine.common import UserError
+from engine.common import UserError, meter
+from js import sishuStep
+meter.out = sishuStep
 
 D = Path("${DIR}")
 

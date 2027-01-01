@@ -34,7 +34,7 @@
         <li>写真や、写真のように細かく描いた絵</li>
         <li>文字や枠が入った絵</li>
       </ul>
-      <p class="note">絵は、お使いのパソコンの中だけで処理します。どこにも送られず、ページを閉じると消えます。スマホではメモリが足りず止まることがあるので、パソコンがおすすめです。</p>
+      <p class="note">絵は、お使いのパソコンの中だけで処理します。どこにも送られず、ページを閉じると消えます。残り時間の目安のために、このパソコンでかかった秒数だけをブラウザに覚えておきます。スマホではメモリが足りず止まることがあるので、パソコンがおすすめです。</p>
     </div>
   </section>
 
@@ -119,7 +119,7 @@
   </section>
 </main>
 
-<div id="busy" class="busy" hidden role="status"><div class="spool"></div><p id="busy-t"></p></div>
+<div id="busy" class="busy" hidden role="status"><div class="spool"></div><p id="busy-t"></p><p id="busy-left" aria-live="off" hidden></p></div>
 <div id="toast" class="toast" role="alert" hidden></div>
 <script src="./app.js"></script>
 </body>
