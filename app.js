@@ -101,7 +101,7 @@ function settings() {
     merge: MERGE[+$('#merge').value], fabric: $('#fabric').value, pes_version: $('#old').checked ? 1 : 6 };
 }
 async function sew() {
-  busy('縫い目を作っています。1分ほどかかります');
+  busy('縫い目を作っています。1分から4分ほどかかります');
   const r = await ask('sew', { labels: { ...edits }, cuts, settings: settings() });
   keep(r.files);
   $('#preview').src = url('preview.png');
