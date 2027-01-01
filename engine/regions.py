@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .common import UserError, background_mask, hexcolor, rgb_to_lab
+from .common import UserError, background_mask, hexcolor, meter, rgb_to_lab
 
 WORK = 1400          # 犬の幅(px)。7cm なら 1mm = 20px
 MAX_COLORS = 14
@@ -153,19 +153,23 @@ def load(rgba: np.ndarray, colors: int = MAX_COLORS) -> Picture:
     rgb = cv2.medianBlur(big[..., :3], 7)
     bg = background_mask(np.dstack([rgb, big[..., 3]]), tol)
     body = fill(comps(~bg)[0])
+    meter.reach(0.9)
     lab = rgb_to_lab(cv2.bilateralFilter(rgb, 7, 18, 5))
     # 境目のにじみは色として数えない
     g = cv2.morphologyEx(rgb_to_lab(rgb), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).max(-1)
     flat = body & (g < 9)
     px = lab[flat if flat.sum() > 0.2 * body.sum() else body]
     px = px[np.random.default_rng(0).permutation(len(px))[:60000]]
+    meter.reach(1.5)
     cen = palette(px, colors)
+    meter.reach(1.8)
     who = np.zeros(body.shape, np.int32)
     best = np.full(body.shape, 1e9, np.float32)
     for i, c in enumerate(cen):
         d = np.linalg.norm(lab - c, axis=-1)
         m = d < best
         best[m], who[m] = d[m], i
+    meter.reach(2.6)
     # にじみの帯(となりの 2 色の間の色)を消す: 4px より細いところは近い色へ
     keep = np.zeros(body.shape, bool)
     for i in range(len(cen)):
@@ -173,6 +177,7 @@ def load(rgba: np.ndarray, colors: int = MAX_COLORS) -> Picture:
         keep |= morph(m, cv2.MORPH_OPEN, 2) & m
     who = nearest_fill(np.where(body, who, -1), body & ~keep)
     who[~body] = -1
+    meter.reach(3.4)
     # 目の中の光など背景と同じ白も、body の内側なら色として残る
     A = body.sum()
     for _ in range(2):
@@ -198,8 +203,14 @@ def load(rgba: np.ndarray, colors: int = MAX_COLORS) -> Picture:
                     continue
                 who[sl][m] = u[q.argmax()]
     pic = Picture(rgb, body)
+    meter.reach(4.2)
     wpx = pic.w
     lw = LINE_W * wpx
+    todo = []  # 色ごとの手間の見込み
+    for i in range(len(cen)):
+        st = cv2.connectedComponentsWithStats((who == i).astype(np.uint8), connectivity=8)[2][1:, 4] / A
+        todo.append(0.1 + sum(0.06 + 0.28 * min(1.0, v / 0.01) + 1.2 * v for v in st if v >= 0.25 * MIN_AREA))
+    meter.rest(sum(todo) + 2.4)
     for i in range(len(cen)):
         dark = cen[i][0] < 42
         for m in comps(who == i, 0.25 * MIN_AREA * A):
@@ -220,11 +231,13 @@ def load(rgba: np.ndarray, colors: int = MAX_COLORS) -> Picture:
             for q in comps(m, 0.25 * MIN_AREA * A):
                 for v in [n & q for n in neck_cut(fill(q), A)] if not dark or q.sum() > 0.05 * A else [q]:
                     pic.regions.append(Region(0, v, color, False))
+        meter.step(todo[i])
     if len(pic.regions) > MAX_REGIONS:
         raise UserError("絵が細かすぎて、縫える部品に分けられませんでした。写真や写実的な絵ではなく、色をべた塗りにした平らなイラストを使ってください。")
     for k, r in enumerate(pic.regions):
         r.id = k
         r.measure()
+    meter.step(0.3)
     return pic
 
 

@@ -16,7 +16,7 @@ from PIL import Image
 
 from . import fur as furmod
 from .common import PX_PER_MM as MM
-from .common import UserError, background_mask, hexcolor, note_path, rgb_to_lab
+from .common import UserError, background_mask, hexcolor, meter, note_path, rgb_to_lab
 from .geometry import Travel, resample, smooth_path
 
 HEAD_STAND = [(0, -545), (200, -543), (350, -525), (470, -440), (550, -320), (625, -120), (675, 60), (682, 240), (640, 385), (540, 470), (300, 500), (0, 500)]
@@ -576,6 +576,22 @@ def patch(lines, m: np.ndarray, theta: np.ndarray, most: float) -> list[np.ndarr
     return out
 
 
+def scale_of(w: float, h: float) -> float:
+    """絵の広さ(作業px)が、7cm の顔の何倍か。"""
+    return w * h / 4.9e5
+
+
+def part_units(how: str, area_mm2: float, z: float) -> float:
+    """部品ひとつの手間の見込み(基準の機械での秒)。画面の残り時間に使う。実測から決めた。"""
+    fix, per = {"radial": (0.95, 0.0033), "flow": (0.35, 0.0072), "ear": (0.35, 0.0072), "fill": (0.2, 0.0002), "satin": (0.02, 0.001)}.get(how, (0.01, 0.0))
+    return fix * z + per * area_mm2
+
+
+def finish_units(z: float) -> float:
+    """PES を書いて予想図を描く手間。"""
+    return 1.0 + 1.75 * z
+
+
 def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, size_mm: float, hoop, pull: float, underlay: bool,
         pes_version: int, stitch_mm: float | None, max_colors: int, open_: float = 0.0) -> dict:
     from . import stitch as st  # 循環を避けるため、ここで読む
@@ -642,6 +658,8 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
         z = cv2.GaussianBlur(mask(p.zone).astype(np.float32), (0, 0), 1.6 * MM) if p.zone else np.ones((H, W), np.float32)
         return np.arctan2(z * v[..., 1] + (1 - z) * np.sin(base), z * v[..., 0] + (1 - z) * np.cos(base))
 
+    now = 0.0  # いま縫っている部品の手間
+
     def furry(i, p):
         m = mask(p.poly, 0, p.inside) & ~hidden(i)
         if p.cut:
@@ -670,6 +688,8 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
         upper = np.any([cover(q, 0.1) for q in over[i + 1:]] + [np.zeros((H, W), bool)], axis=0)  # あとから重なる所には敷かない
         segs_all = []
         cnt, cc, stt, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+        meter.step(0.22 * now)
+        each = 0.78 * now / max(1, stt[1:, 4].sum())
         for j in sorted(range(1, cnt), key=lambda j: stt[j, 0]):
             if stt[j, 4] < 1.5 * MM * MM:
                 continue
@@ -694,16 +714,19 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
                     under = furmod.sew(furmod.Fur(q, np.zeros((1, 3), np.uint8), turn, [base]), 0, 2.6, min_len, cur, Travel(ins, turn), rng, 30.0, 30.0, 0.0) if base else []
                     under, trav = [list(s) for s in under], Travel(q, theta)
                 cur = under[-1][-1] if under else cur
+            meter.step(0.2 * each * stt[j, 4])
             wide = cv2.dilate(q.astype(np.uint8), np.ones((41, 41), np.uint8)).astype(bool)  # ふちで線が間引かれないよう、広めに引いてから切る
             if p.how == "radial":
                 wide &= np.hypot(xx - nose[0], yy - nose[1]) > 1.2 * MM
             lines = [t for r in furmod.streamlines(theta.astype(np.float32), wide, row * MM, 2000, rng) for t in clip(r, q, min_len * MM)]
             lines += patch(lines, q, theta, L * MM)
+            meter.step(0.2 * each * stt[j, 4])
             f = furmod.Fur(q, np.zeros((1, 3), np.uint8), theta, [lines])
             comb = phase_cut(ctr, L)
             trav.slack = 0.17
             hair = furmod.sew(f, 0, L, min_len, cur, trav, rng, 20.0, CROSS_MM, 0.0, cut=lambda r, *a: gaps.part(comb(r, *a), min_len), reach=40)
             segs_all += st._join([list(s) for s in under], [list(s) for s in hair], trav) if under else hair
+            meter.step(0.6 * each * stt[j, 4])
         wr.emit([np.array(st.split_long(list(s), 7.0)) for s in segs_all if len(s)])
 
     wide_satin = []  # 画面で選んだサテンのうち、幅が広くて途中で針を落とした面の、いちばん長い糸(mm)
@@ -824,7 +847,13 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
                 segs.append(pts)
         wr.emit(segs)
 
-    for p in parts:
+    z = scale_of(W, H)
+    plan = [part_units(p.how, sum(abs(cv2.contourArea(np.float32(at(q)))) for q in p.poly) / MM ** 2, z) for p in parts]
+    meter.rest(sum(plan) + finish_units(z))
+    goal = meter.done
+    for p, now in zip(parts, plan):
+        meter.reach(goal)
+        goal += now
         wr.thread([int(p.color[j:j + 2], 16) for j in (1, 3, 5)])
         i = next((j for j, q in enumerate(over) if q is p), -1)
         if p.how in ("radial", "ear", "flow"):

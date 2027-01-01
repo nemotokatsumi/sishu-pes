@@ -16,7 +16,7 @@ from PIL import Image, ImageOps
 
 from . import dogface, regions, stitch
 from . import parts as P
-from .common import UserError, hexcolor
+from .common import UserError, hexcolor, meter
 from .compare import density, widths, colors_of
 from .render import render
 
@@ -73,6 +73,20 @@ def picture(d: Path):
     return regions.restore(f)
 
 
+def sew_units(pic, labels: dict, size_mm: float) -> float:
+    """部品を組み立てる前に、縫うほうの残りの量を見込む。部品がそろったら dogface が数え直す。"""
+    h, w = (v - 48 for v in pic.body.shape)
+    z, mm2 = dogface.scale_of(size_mm * 10 * w / max(w, h), size_mm * 10 * h / max(w, h)), (size_mm / max(w, h)) ** 2
+    out = 4.2 + dogface.finish_units(z)
+    for r in pic.regions:
+        v = labels.get(r.id, {})
+        a = r.area * mm2
+        if r.line or v.get("kind") in ("line", "mouth", "glint", "skip") or a < 1.5:
+            continue
+        out += dogface.part_units({"fur": "radial", "ear": "flow", "paw": "flow"}.get(v.get("kind"), "fill") if not v.get("stitch") else "fill", a, z)
+    return out
+
+
 def outline_json(m: np.ndarray) -> list:
     cs, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
     return [cv2.approxPolyDP(c, 1.3, True)[:, 0].tolist() for c in cs if len(c) > 2]
@@ -84,29 +98,39 @@ def describe(pic) -> list:
 
 
 def analyze(d: Path, ask: dict) -> dict:
+    meter.begin(14)
     pic = picture(d)
+    meter.rest(1.8)
     regions.cut(pic, ask.get("cuts") or [])
     labels, notes = P.guess(pic)
     h, w = pic.body.shape
     Image.fromarray(np.where(pic.body[..., None], pic.rgb, 255).astype(np.uint8)).save(d / "picture.jpg", quality=88)
+    meter.reach(meter.total)
     return {"w": w, "h": h, "regions": describe(pic), "labels": {str(k): v for k, v in labels.items()}, "notes": notes, "kinds": P.KINDS}
 
 
 def sew(d: Path, ask: dict) -> dict:
     s = settings(ask.get("settings"))
+    meter.begin(28)
     pic = picture(d)
+    meter.step(0.5)
     regions.cut(pic, ask.get("cuts") or [])
     labels, notes = P.guess(pic)
     labels.update(P.clean_labels(ask.get("labels") or {}, {r.id for r in pic.regions}))
+    meter.step(0.8)
+    meter.rest(sew_units(pic, labels, s["size_mm"]))
     spec = P.build(pic, labels, s)
+    meter.step(3.8)
     spec["colors"]["fabric"] = s["fabric"]
     dogface.BED_MM, dogface.CROSS_MM = s["bed_mm"], s["cross_mm"]
     flat = d / "flat.png"
     dogface.draw(spec, flat, extras=False)
+    meter.step(0.2)
     pes = d / "design.pes"
     rep = stitch.generate(flat, pes, 15, 2 / s["density"], 1.0, size_mm=s["size_mm"], hoop_mm=f"{s['hoop_mm']:g}x{s['hoop_mm']:g}",
                           pull_mm=s["pull_mm"], pes_version=int(s["pes_version"]), fur_stitch_mm=s["fur_stitch_mm"])
     render(pes, d / "preview.png", 16 if s["size_mm"] <= 90 else 10)
+    meter.reach(meter.total - 0.1)
     pat = stitch.read_pes(pes)
     _, col, _ = stitch.segments(pat)
     spots, _ = density(pat, widths(pes, colors_of(pat, col)))
@@ -115,6 +139,7 @@ def sew(d: Path, ask: dict) -> dict:
         warn.append(f"サテンにした面のうち {len(rep['wide_satin_mm'])} か所は幅が広く、糸がいちばん長い所で約 {max(rep['wide_satin_mm']):.0f}mm になります。浮かないように、途中にも針を落としました（割りサテン）。")
     if rep["threads_used"] > 14:
         warn.append(f"糸が {rep['threads_used']} 色あります。「糸の色をまとめる」を強くすると減ります。")
+    meter.reach(meter.total)
     return {"size_mm": rep["size_mm"], "stitches": rep["stitches"], "trims": rep["trims"], "threads": rep["threads_used"], "changes": rep["color_blocks"] - 1,
             "minutes": rep["estimated_minutes"], "thread_m": rep["thread_length_m"], "order": rep["sew_order"], "warnings": warn, "notes": notes,
             "dense_mm2": round(sum(q["area_mm2"] for q in spots), 1), "settings": s}

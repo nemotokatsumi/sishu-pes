@@ -265,3 +265,37 @@ def flat_to_rgba(f: Flat) -> np.ndarray:
 
 def load_flat(path: Path, max_colors: int) -> Flat:
     return quantize(load_rgba(path), max_colors)
+
+
+class Meter:
+    """どこまで進んだかの物差し。画面の残り時間に使うだけで、できあがりには関わらない。
+
+    量の単位は、基準の機械での秒。パソコンごとの速さは画面(app.js)のほうで掛ける。
+    """
+
+    def __init__(self):
+        self.done, self.total, self.out = 0.0, 0.0, None
+
+    def begin(self, total: float):
+        self.done, self.total = 0.0, total
+        self._say()
+
+    def rest(self, units: float):
+        """残りの量が分かったので、全体を直す。"""
+        self.total = self.done + units
+        self._say()
+
+    def step(self, units: float):
+        self.done += units
+        self._say()
+
+    def reach(self, done: float):
+        self.done = max(self.done, done)
+        self._say()
+
+    def _say(self):
+        if self.out:
+            self.out(float(self.done), float(max(self.total, self.done)))
+
+
+meter = Meter()
