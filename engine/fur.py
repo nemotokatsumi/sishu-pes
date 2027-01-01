@@ -11,6 +11,11 @@ from .common import PX_PER_MM as MM
 from .common import rgb_to_lab
 from .geometry import Travel, resample
 
+try:
+    from .fastpath import lines as fast_lines, pick as fast_pick
+except ImportError:  # ブラウザの外では、下の同じ計算を Python でする
+    fast_lines = fast_pick = None
+
 
 def _blur(a, s):
     return cv2.GaussianBlur(a, (0, 0), s)
@@ -82,13 +87,23 @@ def streamlines(theta: np.ndarray, mask: np.ndarray, sep: float, max_len: float,
     """流れに沿った線を、ほぼ等間隔(sep)で面いっぱいに引く。間隔をそろえるため 3 倍に拡大して計算する。"""
     z = 3
     big = lambda a, f: cv2.resize(a.astype(np.float32), None, fx=z, fy=z, interpolation=f)
-    c, s = big(np.cos(2 * theta), cv2.INTER_LINEAR), big(np.sin(2 * theta), cv2.INTER_LINEAR)
-    lines = _streamlines(0.5 * np.arctan2(s, c), big(mask, cv2.INTER_LINEAR) > 0.5, sep * z, max_len * z, 2.0 * z, rng)
+    on = big(mask, cv2.INTER_LINEAR) > 0.5
+    ys, xs = np.flatnonzero(on.any(1)), np.flatnonzero(on.any(0))
+    if not len(ys):
+        return []
+    edge = int(2 * sep * z) + 4  # 線の太さぶんの余白
+    y0, x0 = max(int(ys[0]) - edge, 0), max(int(xs[0]) - edge, 0)
+    box = np.s_[y0:ys[-1] + edge, x0:xs[-1] + edge]  # 面のある所だけを計算する
+    c, s = (np.ascontiguousarray(big(f(2 * theta), cv2.INTER_LINEAR)[box]) for f in (np.cos, np.sin))
+    lines = _streamlines(0.5 * np.arctan2(s, c), on[box], sep * z, max_len * z, 2.0 * z, rng, x0, y0)
     return [(p + 0.5) / z - 0.5 for p in lines]
 
 
-def _streamlines(theta, mask, sep, max_len, step, rng) -> list[np.ndarray]:
+def _streamlines(theta, mask, sep, max_len, step, rng, ox=0, oy=0) -> list[np.ndarray]:
+    """ox, oy: 渡された配列の左上が、面全体のどこか。線の座標は面全体のもので持つ。"""
     h, w = mask.shape
+    if fast_lines is not None:
+        return fast_lines(theta, mask, sep, max_len, step, rng, ox, oy)
     ux, uy = np.cos(theta), np.sin(theta)
     near = np.zeros((h, w), np.uint8)  # ここから先は新しい線を始めない
     hard = np.zeros((h, w), np.uint8)  # ここに入ったら線を止める
@@ -96,7 +111,7 @@ def _streamlines(theta, mask, sep, max_len, step, rng) -> list[np.ndarray]:
     def trace(x, y, sgn):
         out, dx, dy = [], None, None
         for _ in range(int(max_len / step / 2)):
-            i, j = int(y + 0.5), int(x + 0.5)
+            i, j = int(y + 0.5) - oy, int(x + 0.5) - ox
             if not (0 <= i < h and 0 <= j < w) or not mask[i, j] or hard[i, j]:
                 break
             out.append((x, y))
@@ -129,13 +144,13 @@ def _streamlines(theta, mask, sep, max_len, step, rng) -> list[np.ndarray]:
                 p += len(hit)
             if p >= len(order):
                 break
-            x, y = float(xs[order[p]]), float(ys[order[p]])
-        i, j = int(y + 0.5), int(x + 0.5)
+            x, y = float(xs[order[p]] + ox), float(ys[order[p]] + oy)
+        i, j = int(y + 0.5) - oy, int(x + 0.5) - ox
         if not (0 <= i < h and 0 <= j < w) or not mask[i, j] or near[i, j]:
             continue
         a, b = trace(x, y, 1), trace(x, y, -1)
         pts = np.array(b[:0:-1] + a)
-        q = np.rint(pts * 8).astype(np.int32).reshape(-1, 1, 2) if len(pts) else None
+        q = (np.rint((pts - [ox, oy]) * 8)).astype(np.int32).reshape(-1, 1, 2) if len(pts) else None
         if len(pts) < 4:
             near[i, j] = 1
             if len(pts) > 1:
@@ -145,7 +160,7 @@ def _streamlines(theta, mask, sep, max_len, step, rng) -> list[np.ndarray]:
         cv2.polylines(hard, [q], False, 1, r2, cv2.LINE_8, 3)
         lines.append(pts)
         for m in range(0, len(pts), 4):
-            i, j = int(pts[m, 1] + .5), int(pts[m, 0] + .5)
+            i, j = int(pts[m, 1] + .5) - oy, int(pts[m, 0] + .5) - ox
             nx, ny = -uy[i, j], ux[i, j]
             seeds.append((pts[m, 0] + nx * sep, pts[m, 1] + ny * sep))
             seeds.append((pts[m, 0] - nx * sep, pts[m, 1] - ny * sep))
@@ -254,7 +269,14 @@ def sew(fur: Fur, level: int, stitch_mm: float, min_mm: float, cur, trav: Travel
         way = None
         if seg and d > 0.9 * MM:  # いちばん近い毛より、見えずに渡れる毛を優先して、糸切りを減らす
             best = None
-            for f in np.argsort(D, axis=None)[:reach]:
+            near = np.argsort(D, axis=None)[:reach]
+            if fast_pick is not None:
+                near = near[~(D.ravel()[near] > max_walk_mm * MM)]
+                hit = fast_pick(trav, cur, ends.reshape(-1, 2)[near], D.ravel()[near], max_walk_mm * MM, max_cross_mm * MM, along_cost) if len(near) else None
+                if hit is not None:
+                    best = (0, *np.unravel_index(near[hit[0]], D.shape), hit[1])
+                near = ()
+            for f in near:
                 a, b = np.unravel_index(f, D.shape)
                 if D[a, b] > max_walk_mm * MM:
                     break

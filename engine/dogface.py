@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -60,6 +61,7 @@ SPEC = {"breed": "", "ears": "stand", "fluff": 0.6, "frame": False, "bow": False
 BED_MM = 0.52  # 毛の下に、同じ色の糸で先に敷く面の間隔。生地の色を隠す
 CROSS_MM = 0.6  # 縫い終わった毛の上を、流れからそれて渡ってよい長さ。長いと、向きの違う糸が目立つ
 JITTER = 0.07  # 針落ちの不ぞろいさ
+SEWN: dict = {}  # 縫い終わった毛の面。作り直しで同じ面が来たら使う
 FLOW: dict = {}  # 最後に縫った絵の、毛の向きの地図(確認用)
 STITCH_MM = 4.4  # 毛 1 針の長さ。短いと針穴が目立ち、毛がざらついて見える
 
@@ -584,12 +586,12 @@ def scale_of(w: float, h: float) -> float:
 def part_units(how: str, area_mm2: float, z: float) -> float:
     """部品ひとつの手間の見込み(基準の機械での秒)。画面の残り時間に使う。実測から決めた。"""
     fix, per = {"radial": (0.95, 0.0033), "flow": (0.35, 0.0072), "ear": (0.35, 0.0072), "fill": (0.2, 0.0002), "satin": (0.02, 0.001)}.get(how, (0.01, 0.0))
-    return fix * z + per * area_mm2
+    return 0.28 * (fix * z + per * area_mm2) / z ** 0.25
 
 
 def finish_units(z: float) -> float:
     """PES を書いて予想図を描く手間。"""
-    return 1.0 + 1.75 * z
+    return 0.5 + 0.7 * z
 
 
 def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, size_mm: float, hoop, pull: float, underlay: bool,
@@ -606,17 +608,26 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
     at = lambda q: (np.asarray(q, float) - lo) * k + pad
     nose = at((0.0, 0.0))
 
+    drawn = {}  # 同じ部品の形を何度も使うので、一度塗ったら取っておく
+
     def mask(polys, grow=0.0, inside=()):
+        """部品の形。取っておいたものを渡すので、書きかえるときは copy() する。"""
+        key = tuple(map(id, polys)), float(grow), tuple(map(id, inside))
+        if key not in drawn:
+            drawn[key] = polys, paint(polys, grow, inside)
+            drawn[key][1].setflags(write=False)
+        return drawn[key][1]
+
+    def paint(polys, grow, inside):
         if len(inside):
             return mask(polys, grow) & mask(inside)
+        if grow:
+            e = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(round(abs(grow) * MM)) + 1,) * 2)
+            return (cv2.dilate if grow > 0 else cv2.erode)(mask(polys).astype(np.uint8), e).astype(bool)
         m = np.zeros((H * 2, W * 2), np.uint8)
         for q in polys:
             cv2.fillPoly(m, [np.rint(at(q) * 2).astype(np.int32)], 1)
-        m = cv2.resize(m.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
-        if grow:
-            e = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(round(abs(grow) * MM)) + 1,) * 2)
-            m = (cv2.dilate if grow > 0 else cv2.erode)(m.astype(np.uint8), e).astype(bool)
-        return m
+        return cv2.resize(m.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA) > 0.5
 
     o = st.Opt(density, min_len, 2.6, pull, 0.6, underlay=underlay, edge_pin=False)
     wr = st.Writer(min_len)
@@ -641,24 +652,46 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
                 m |= cover(q, 0.9 if q.how in ("ear", "flow") else inset)
         return m
 
-    def guided(p, base=None):
-        """案内の線の向きを、近いほど強くきかせて面全体に広げる。"""
-        yy, xx = np.mgrid[:H, :W]
+    def guided(p, m, base=None):
+        """案内の線の向きを、近いほど強くきかせて面全体に広げる。計算するのは、面 m のまわりだけ。"""
+        ys, xs = np.flatnonzero(m.any(1)), np.flatnonzero(m.any(0))
+        out = np.zeros((H, W)) if base is None else base.copy()
+        if not len(ys):
+            return out
+        y0, y1, x0, x1 = max(ys[0] - 40, 0) // 4, (ys[-1] + 40) // 4 + 2, max(xs[0] - 40, 0) // 4, (xs[-1] + 40) // 4 + 2
+        box = np.s_[y0 * 4:y1 * 4 - 4, x0 * 4:x1 * 4 - 4]
         g = [resample(at(q), 6.0) for q in p.guides]
         P = np.vstack([(q[1:] + q[:-1]) / 2 for q in g])
         T = np.vstack([(d := np.diff(q, axis=0)) / (np.linalg.norm(d, axis=1, keepdims=True) + 1e-9) for q in g])
-        sx, sy = xx[::4, ::4].ravel(), yy[::4, ::4].ravel()
-        w = 1 / (((sx[:, None] - P[None, :, 0]) ** 2 + (sy[:, None] - P[None, :, 1]) ** 2) + 30.0) ** 1.5
-        v = (w[..., None] * T[None]).sum(1)
+        full = np.zeros(((H + 3) // 4, (W + 3) // 4, 2), np.float32)
+        sy, sx = [q.ravel() for q in np.mgrid[y0 * 4:min(y1 * 4, H):4, x0 * 4:min(x1 * 4, W):4]]
+        w = ((sx[:, None] - P[None, :, 0]) ** 2 + (sy[:, None] - P[None, :, 1]) ** 2) + 30.0
+        w = 1 / (w * np.sqrt(w))
+        v = w @ T
         v = v / (np.linalg.norm(v, axis=1, keepdims=True) + 1e-9)
-        v = v.reshape(xx[::4, ::4].shape + (2,)).astype(np.float32)
-        v = cv2.warpAffine(v, np.array([[4, 0, 0], [0, 4, 0]], np.float32), (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        part = full[y0:y1, x0:x1]
+        part[:] = v.reshape(part.shape)
+        v = cv2.warpAffine(full, np.array([[4, 0, 0], [0, 4, 0]], np.float32), (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)[box]
         if base is None:
-            return np.arctan2(v[..., 1], v[..., 0])
+            out[box] = np.arctan2(v[..., 1], v[..., 0])
+            return out
         z = cv2.GaussianBlur(mask(p.zone).astype(np.float32), (0, 0), 1.6 * MM) if p.zone else np.ones((H, W), np.float32)
-        return np.arctan2(z * v[..., 1] + (1 - z) * np.sin(base), z * v[..., 0] + (1 - z) * np.cos(base))
+        z, base = z[box], base[box]
+        out[box] = np.arctan2(z * v[..., 1] + (1 - z) * np.sin(base), z * v[..., 0] + (1 - z) * np.cos(base))
+        return out
 
     now = 0.0  # いま縫っている部品の手間
+    setup = (L, row, min_len, underlay, open_, BED_MM, CROSS_MM, JITTER)
+
+    def once(q, theta, *more):
+        """同じ面を同じ条件で縫った答えがあれば、それを使う(作り直しで、変えていない面を待たない)。結果は縫い直したときとまったく同じ。"""
+        ys, xs = np.flatnonzero(q.any(1)), np.flatnonzero(q.any(0))
+        y0, x0 = max(ys[0] - 44, 0), max(xs[0] - 44, 0)
+        box = np.s_[y0:ys[-1] + 45, x0:xs[-1] + 45]
+        h = hashlib.sha1(repr((setup, q.shape, int(y0), int(x0), rng.bit_generator.state, *(None if v is None else np.asarray(v).tolist() for v in more))).encode())
+        for a in (q, theta, inland):
+            h.update(np.ascontiguousarray(a[box]).tobytes())
+        return h, box
 
     def furry(i, p):
         m = mask(p.poly, 0, p.inside) & ~hidden(i)
@@ -673,9 +706,9 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
             m &= np.hypot(xx - nose[0], yy - nose[1]) > 1.2 * MM
             middle = nose
             if p.guides:
-                theta = guided(p, theta)
+                theta = guided(p, m, theta)
         elif p.how == "flow":
-            theta, middle = guided(p), None
+            theta, middle = guided(p, m), None
         else:  # たれ耳: 付け根から外へ、そのあと下へ流れる
             yy, xx = np.mgrid[:H, :W]
             u, v = (xx - nose[0]) / k, (yy - nose[1]) / k
@@ -694,10 +727,18 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
             if stt[j, 4] < 1.5 * MM * MM:
                 continue
             q = cc == j
-            trav = Travel(q, theta)
             cur = wr.cur
             under = []
             ctr = middle if middle is not None else np.array([(xs2 := np.nonzero(q))[1].mean(), xs2[0].min() - 60.0])
+            key, box = once(q, theta, cur, ctr, nose if p.how == "radial" else None)
+            key.update(np.ascontiguousarray(upper[box]).tobytes())
+            key = key.hexdigest()
+            if key in SEWN:
+                segs, rng.bit_generator.state = SEWN[key]
+                segs_all += segs
+                meter.step(each * stt[j, 4])
+                continue
+            trav = Travel(q, theta)
             gaps = Gaps(q, theta, ctr, open_, rng)
             if underlay:
                 ins = cv2.erode(q.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
@@ -725,7 +766,11 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
             comb = phase_cut(ctr, L)
             trav.slack = 0.17
             hair = furmod.sew(f, 0, L, min_len, cur, trav, rng, 20.0, CROSS_MM, 0.0, cut=lambda r, *a: gaps.part(comb(r, *a), min_len), reach=40)
-            segs_all += st._join([list(s) for s in under], [list(s) for s in hair], trav) if under else hair
+            segs = st._join([list(s) for s in under], [list(s) for s in hair], trav) if under else hair
+            SEWN[key] = segs, rng.bit_generator.state
+            while len(SEWN) > 120:
+                del SEWN[next(iter(SEWN))]
+            segs_all += segs
             meter.step(0.6 * each * stt[j, 4])
         wr.emit([np.array(st.split_long(list(s), 7.0)) for s in segs_all if len(s)])
 
@@ -733,7 +778,7 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
 
     def chosen(i, p, poly):
         """画面で縫い方と角度を選んだ面。広いサテンは、糸が長く浮かないよう、途中に散らして針を落とす(割りサテン)。"""
-        m = mask([poly])
+        m = mask([poly]).copy()
         if p.cut:
             m &= ~mask(p.cut)
         if p.own == "base" or p.how != "satin":
@@ -766,7 +811,7 @@ def sew(blueprint: Path, spec: dict, out: Path, density: float, min_len: float, 
     def flat(i, p, poly):
         if p.own:
             return chosen(i, p, poly)
-        r = st.Region(0, mask([poly]), "satin_fill" if p.how == "satin" else "tatami")
+        r = st.Region(0, mask([poly]).copy(), "satin_fill" if p.how == "satin" else "tatami")
         r.area = r.mask.sum() / MM ** 2
         if p.how == "satin":  # 縦に渡す糸は左右の端が欠けて見えるので、横へ少し広げておく
             r.mask = cv2.dilate(r.mask.astype(np.uint8), np.ones((1, 5), np.uint8)).astype(bool)

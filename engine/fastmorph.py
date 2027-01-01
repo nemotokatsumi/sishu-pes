@@ -1,12 +1,11 @@
 """大きな丸い筆での太らせ・細らせを、同じ答えのまま速くする。ブラウザの中の OpenCV は、これがとても遅い。
 
-丸い筆は「行ごとに決まった幅」なので、横にいちばん近い点までの距離を 1 回測れば、行ごとの比べ算だけで済む。
+丸い筆は「行ごとに決まった幅」なので、横につながった所の両端を延ばして数えるだけで済む。
 """
 import cv2
 import numpy as np
 
 _dilate, _erode, _morph = cv2.dilate, cv2.erode, cv2.morphologyEx
-FAR = 255
 
 
 def _rows(k):
@@ -27,40 +26,56 @@ def _rows(k):
 
 
 def _grow(m, half):
+    """横につながった所(始まりと終わり)を、筆の行ごとの幅だけ延ばして、上下の行へ重ねる。"""
     r = len(half) // 2
     H, W = m.shape
     out = np.zeros((H, W), bool)
     ys, xs = np.flatnonzero(m.any(1)), np.flatnonzero(m.any(0))
     if not len(ys):
         return out
-    y0, y1 = ys[0], ys[-1] + 1
-    x0, x1 = max(xs[0] - r, 0), min(xs[-1] + r + 1, W)
-    s = m[y0:y1, x0:x1]
-    w = x1 - x0
-    i = np.arange(w, dtype=np.int32)
-    a = np.maximum.accumulate(np.where(s, i, -10 ** 6).astype(np.int32), axis=1)
-    b = np.minimum.accumulate(np.where(s, i, 10 ** 6).astype(np.int32)[:, ::-1], axis=1)[:, ::-1]
-    d = np.minimum(np.minimum(i - a, b - i), FAR if r < FAR else 30000).astype(np.uint8 if r < FAR else np.int16)
-    done = {}
-    for dy in range(-r, r + 1):
-        v = int(half[dy + r])
-        if v not in done:
-            done = {v: d <= v}
-        near = done[v]
-        t0, t1 = y0 + dy, y1 + dy
-        c0, c1 = max(t0, 0), min(t1, H)
-        if c0 < c1:
-            out[c0:c1, x0:x1] |= near[c0 - t0:c1 - t0]
+    y0, y1 = int(ys[0]), int(ys[-1]) + 1
+    x0, x1 = max(int(xs[0]) - r, 0), min(int(xs[-1]) + r + 1, W)
+    h, w = y1 - y0, x1 - x0
+    p = np.zeros((h, w + 2), bool)
+    p[:, 1:-1] = m[y0:y1, x0:x1]
+    row, col = np.divmod(np.flatnonzero(p[:, 1:] != p[:, :-1]), w + 1)
+    S = w + 1
+    at = (row[::2, None] + np.arange(2 * r + 1)) * S
+    a = at + np.maximum(col[::2, None] - half, 0)
+    b = at + np.minimum(col[1::2, None] + half, w)
+    n = (h + 2 * r) * S
+    d = np.bincount(a.ravel(), minlength=n) - np.bincount(b.ravel(), minlength=n)
+    g = (np.cumsum(d) > 0).reshape(-1, S)[:, :w]
+    t0, t1 = max(y0 - r, 0), min(y1 + r, H)
+    out[t0:t1, x0:x1] = g[t0 - y0 + r:t1 - y0 + r]
     return out
 
 
+_known = {}
+
+
 def _try(m, k, shrink):
-    m = np.asarray(m)
+    m, k = np.asarray(m), np.asarray(k)
     if m.ndim != 2 or m.dtype != np.uint8:
         return None
-    half = _rows(k)
+    key = k.shape, k.tobytes()
+    if key not in _known:
+        _known[key] = _rows(k)
+    half = _known[key]
     if half is None:
         return None
+    if shrink:  # 細らせるときは、面のまわりだけ見れば足りる
+        ys, xs = np.flatnonzero(m.any(1)), np.flatnonzero(m.any(0))
+        if not len(ys):
+            return m.copy()
+        box = np.s_[max(ys[0] - 1, 0):ys[-1] + 2, max(xs[0] - 1, 0):xs[-1] + 2]
+        if m[box].size < 0.8 * m.size:
+            part = _try(m[box], k, True)
+            if part is None:
+                return None
+            out = np.zeros_like(m)
+            out[box] = part
+            return out
     top = m.max()
     on = m == top
     if top == 0:

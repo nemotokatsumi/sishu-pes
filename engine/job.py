@@ -8,6 +8,9 @@ import json
 import sys
 import time
 import traceback
+import zlib
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -65,19 +68,49 @@ def open_source(d: Path) -> np.ndarray:
         raise UserError("絵として開けませんでした。PNG か JPEG で保存し直してください。") from e
 
 
+KEEP = False  # ブラウザの中では同じ Python が動き続けるので、切り分けた絵や縫った面をメモリに取っておく
+_kept: dict = {}
+
+
+def forget():
+    _kept.clear()
+    dogface.SEWN.clear()
+
+
 def picture(d: Path):
     """切り分けは 1 回だけ。2 回目からは取っておいたものを使う。"""
+    if KEEP:
+        src = d / "source"
+        key = (str(src), zlib.crc32(src.read_bytes())) if src.is_file() else None
+        if key is None or _kept.get("key") != key:
+            forget()
+            pic = regions.settle(regions.load(open_source(d)))
+            _kept.update(key=key, pic=pic)
+        pic = _kept["pic"]
+        return regions.Picture(pic.rgb, pic.body, [replace(r) for r in pic.regions])
     f = d / "regions.npz"
     if not f.is_file():
         regions.save(regions.load(open_source(d)), f)
     return regions.restore(f)
 
 
+def prepared(pic, ask: dict):
+    """線で切った所を分けて、部品の種類を見当づける。同じ切り方なら、前の答えを使う。"""
+    cuts = ask.get("cuts") or []
+    key = json.dumps(cuts)
+    if KEEP and _kept.get("cuts") == key:
+        pic.regions = [replace(r) for r in _kept["regions"]]
+    else:
+        regions.cut(pic, cuts)
+        _kept.update(cuts=key, regions=[replace(r) for r in pic.regions], guess=P.guess(pic))
+    return deepcopy(_kept["guess"])
+
+
 def sew_units(pic, labels: dict, size_mm: float) -> float:
     """部品を組み立てる前に、縫うほうの残りの量を見込む。部品がそろったら dogface が数え直す。"""
     h, w = (v - 48 for v in pic.body.shape)
     z, mm2 = dogface.scale_of(size_mm * 10 * w / max(w, h), size_mm * 10 * h / max(w, h)), (size_mm / max(w, h)) ** 2
-    out = 4.2 + dogface.finish_units(z)
+    out = 2.8 + dogface.finish_units(z)
     for r in pic.regions:
         v = labels.get(r.id, {})
         a = r.area * mm2
@@ -98,11 +131,10 @@ def describe(pic) -> list:
 
 
 def analyze(d: Path, ask: dict) -> dict:
-    meter.begin(14)
+    meter.begin(10)
     pic = picture(d)
-    meter.rest(1.8)
-    regions.cut(pic, ask.get("cuts") or [])
-    labels, notes = P.guess(pic)
+    meter.rest(0.9)
+    labels, notes = prepared(pic, ask)
     h, w = pic.body.shape
     Image.fromarray(np.where(pic.body[..., None], pic.rgb, 255).astype(np.uint8)).save(d / "picture.jpg", quality=88)
     meter.reach(meter.total)
@@ -111,16 +143,15 @@ def analyze(d: Path, ask: dict) -> dict:
 
 def sew(d: Path, ask: dict) -> dict:
     s = settings(ask.get("settings"))
-    meter.begin(28)
+    meter.begin(10)
     pic = picture(d)
-    meter.step(0.5)
-    regions.cut(pic, ask.get("cuts") or [])
-    labels, notes = P.guess(pic)
+    meter.step(0.1)
+    labels, notes = prepared(pic, ask)
     labels.update(P.clean_labels(ask.get("labels") or {}, {r.id for r in pic.regions}))
-    meter.step(0.8)
+    meter.step(0.3)
     meter.rest(sew_units(pic, labels, s["size_mm"]))
     spec = P.build(pic, labels, s)
-    meter.step(3.8)
+    meter.step(2.6)
     spec["colors"]["fabric"] = s["fabric"]
     dogface.BED_MM, dogface.CROSS_MM = s["bed_mm"], s["cross_mm"]
     flat = d / "flat.png"

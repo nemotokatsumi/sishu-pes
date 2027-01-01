@@ -68,20 +68,24 @@ def render(pes: Path, png: Path, px_per_mm: int = 16) -> dict:
     v = np.stack([-u[:, 1], u[:, 0]], 1)
     end = np.minimum(TAPER_MM * px_per_mm * SS, n * 0.45)  # 針の落ちる両端は糸が沈んで細くなり、となりとの間に下が少しのぞく
     hole = max(1, int(round(HOLE_MM * px_per_mm * SS)))
-    shape = lambda i, k, cut: np.array([A[i] + u[i] * (end[i] * cut) + v[i] * wid[i] * k * 0.22, A[i] + u[i] * end[i] + v[i] * wid[i] * k / 2,
-                                        B[i] - u[i] * end[i] + v[i] * wid[i] * k / 2, B[i] - u[i] * (end[i] * cut) + v[i] * wid[i] * k * 0.22,
-                                        B[i] - u[i] * (end[i] * cut) - v[i] * wid[i] * k * 0.22, B[i] - u[i] * end[i] - v[i] * wid[i] * k / 2,
-                                        A[i] + u[i] * end[i] - v[i] * wid[i] * k / 2, A[i] + u[i] * (end[i] * cut) - v[i] * wid[i] * k * 0.22])
-    for i in range(len(seg)):
-        base = rgb[i] * light[i]
-        pale = rgb[i].min() > 225
-        a, b = A[i], B[i]
-        dark = np.clip(base * 0.68, 0, 255).tolist()
-        cv2.line(big, tuple(fix(a - u[i] * end[i] * 0.55).tolist()), tuple(fix(a + u[i] * end[i] * 0.75).tolist()), dark, hole, cv2.LINE_AA, SH)
-        cv2.fillConvexPoly(big, fix(shape(i, 1.0, 0.1)), np.clip(base * (0.88 if pale else 0.80), 0, 255).tolist(), cv2.LINE_AA, SH)
-        if n[i] > wid[i]:
-            cv2.fillConvexPoly(big, fix(shape(i, 0.66, 0.6)), np.clip(base, 0, 255).tolist(), cv2.LINE_AA, SH)
-            cv2.fillConvexPoly(big, fix(shape(i, 0.24, 1.1)), np.clip(base * 0.96 + 26, 0, 255).tolist(), cv2.LINE_AA, SH)
+    E, V = end[:, None], v * wid[:, None]
+
+    def shape(k, cut):
+        c, t = u * (E * cut), u * E
+        return fix(np.stack([A + c + V * k * 0.22, A + t + V * k / 2, B - t + V * k / 2, B - c + V * k * 0.22,
+                             B - c - V * k * 0.22, B - t - V * k / 2, A + t - V * k / 2, A + c - V * k * 0.22], 1))
+    base = rgb * light[:, None]
+    tint = lambda q: np.clip(q, 0, 255).tolist()
+    under, body, shine = shape(1.0, 0.1), shape(0.66, 0.6), shape(0.24, 1.1)
+    c0, c1 = tint(base * 0.68), tint(base * np.where(rgb.min(1) > 225, 0.88, 0.80)[:, None])
+    c2, c3 = tint(base), tint(base * 0.96 + 26)
+    h0, h1 = fix(A - u * E * 0.55).tolist(), fix(A + u * E * 0.75).tolist()
+    for i, thick in enumerate((n > wid).tolist()):
+        cv2.line(big, h0[i], h1[i], c0[i], hole, cv2.LINE_AA, SH)
+        cv2.fillConvexPoly(big, under[i], c1[i], cv2.LINE_AA, SH)
+        if thick:
+            cv2.fillConvexPoly(big, body[i], c2[i], cv2.LINE_AA, SH)
+            cv2.fillConvexPoly(big, shine[i], c3[i], cv2.LINE_AA, SH)
     img = cv2.resize(big, (W, H), interpolation=cv2.INTER_AREA)
     meta = PngInfo()
     meta.add_text("pes_path", str(pes))

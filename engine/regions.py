@@ -31,7 +31,14 @@ def morph(m: np.ndarray, how: int, r: float) -> np.ndarray:
 
 def comps(m: np.ndarray, least: float = 1) -> list[np.ndarray]:
     n, cc, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
-    return [cc == i for i in sorted(range(1, n), key=lambda i: -st[i, 4]) if st[i, 4] >= least]
+    out = []
+    for i in sorted(range(1, n), key=lambda i: -st[i, 4]):
+        if st[i, 4] >= least:
+            x, y, w, h = st[i, :4]
+            q = np.zeros(m.shape, bool)
+            q[y:y + h, x:x + w] = cc[y:y + h, x:x + w] == i
+            out.append(q)
+    return out
 
 
 def fill(m: np.ndarray) -> np.ndarray:
@@ -54,9 +61,11 @@ class Region:
     c: tuple = ()
 
     def measure(self):
-        y, x = np.nonzero(self.mask)
-        self.box = (int(x.min()), int(y.min()), int(x.max()) + 1, int(y.max()) + 1)
-        self.area, self.c = float(len(x)), (float(x.mean()), float(y.mean()))
+        ys, xs = np.flatnonzero(self.mask.any(1)), np.flatnonzero(self.mask.any(0))
+        x0, y0, x1, y1 = self.box = (int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1)
+        m = self.mask[y0:y1, x0:x1]
+        row, n = np.count_nonzero(m, 1), np.count_nonzero(m)
+        self.area, self.c = float(n), (float(np.count_nonzero(m, 0) @ np.arange(x0, x1) / n), float(row @ np.arange(y0, y1) / n))
         return self
 
 
@@ -133,7 +142,7 @@ def load(rgba: np.ndarray, colors: int = MAX_COLORS) -> Picture:
         b = fill(fg[0])
         pts = np.vstack([np.argwhere(q)[::9] for q in fg])
         hull = cv2.contourArea(cv2.convexHull(pts.astype(np.int32)))
-        if b.sum() > 0.55 * hull:
+        if np.count_nonzero(b) > 0.55 * hull:
             break
     else:
         raise UserError("犬の形が背景に溶けています。白い犬のときは、背景をうすい水色などの 1 色にした絵を使ってください。")
@@ -153,23 +162,23 @@ def load(rgba: np.ndarray, colors: int = MAX_COLORS) -> Picture:
     rgb = cv2.medianBlur(big[..., :3], 7)
     bg = background_mask(np.dstack([rgb, big[..., 3]]), tol)
     body = fill(comps(~bg)[0])
-    meter.reach(0.9)
+    meter.reach(1.6)
     lab = rgb_to_lab(cv2.bilateralFilter(rgb, 7, 18, 5))
     # 境目のにじみは色として数えない
     g = cv2.morphologyEx(rgb_to_lab(rgb), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).max(-1)
     flat = body & (g < 9)
-    px = lab[flat if flat.sum() > 0.2 * body.sum() else body]
+    px = lab[flat if np.count_nonzero(flat) > 0.2 * np.count_nonzero(body) else body]
     px = px[np.random.default_rng(0).permutation(len(px))[:60000]]
-    meter.reach(1.5)
+    meter.reach(2.5)
     cen = palette(px, colors)
-    meter.reach(1.8)
+    meter.reach(2.8)
     who = np.zeros(body.shape, np.int32)
     best = np.full(body.shape, 1e9, np.float32)
     for i, c in enumerate(cen):
         d = np.linalg.norm(lab - c, axis=-1)
         m = d < best
         best[m], who[m] = d[m], i
-    meter.reach(2.6)
+    meter.reach(3.5)
     # にじみの帯(となりの 2 色の間の色)を消す: 4px より細いところは近い色へ
     keep = np.zeros(body.shape, bool)
     for i in range(len(cen)):
@@ -177,9 +186,9 @@ def load(rgba: np.ndarray, colors: int = MAX_COLORS) -> Picture:
         keep |= morph(m, cv2.MORPH_OPEN, 2) & m
     who = nearest_fill(np.where(body, who, -1), body & ~keep)
     who[~body] = -1
-    meter.reach(3.4)
+    meter.reach(4.0)
     # 目の中の光など背景と同じ白も、body の内側なら色として残る
-    A = body.sum()
+    A = np.count_nonzero(body)
     for _ in range(2):
         for i in range(len(cen)):
             n, cc, st, _ = cv2.connectedComponentsWithStats((who == i).astype(np.uint8), connectivity=4)
@@ -203,25 +212,25 @@ def load(rgba: np.ndarray, colors: int = MAX_COLORS) -> Picture:
                     continue
                 who[sl][m] = u[q.argmax()]
     pic = Picture(rgb, body)
-    meter.reach(4.2)
+    meter.reach(4.5)
     wpx = pic.w
     lw = LINE_W * wpx
     todo = []  # 色ごとの手間の見込み
     for i in range(len(cen)):
         st = cv2.connectedComponentsWithStats((who == i).astype(np.uint8), connectivity=8)[2][1:, 4] / A
-        todo.append(0.1 + sum(0.06 + 0.28 * min(1.0, v / 0.01) + 1.2 * v for v in st if v >= 0.25 * MIN_AREA))
-    meter.rest(sum(todo) + 2.4)
+        todo.append(0.05 + sum(0.03 + 0.13 * min(1.0, v / 0.01) + 0.6 * v for v in st if v >= 0.25 * MIN_AREA))
+    meter.rest(sum(todo) + 1.1)
     for i in range(len(cen)):
         dark = cen[i][0] < 42
         for m in comps(who == i, 0.25 * MIN_AREA * A):
             color = hexcolor(np.median(rgb[m], axis=0).round())
-            whole = fill(m) if m.sum() < 0.6 * A else m  # 目の光や口で空いた穴は、くびれとみなさない
+            whole = fill(m) if np.count_nonzero(m) < 0.6 * A else m  # 目の光や口で空いた穴は、くびれとみなさない
             W = width_of(whole) if dark else width_of(m)
             if W <= lw * 1.15:
                 pic.regions.append(Region(0, m, color, True))
                 continue
             # 鼻につながった口のように、黒いかたまりから出ている細い所は、線として切り離す
-            t = max(lw, 0.42 * W) if dark and m.sum() < 0.05 * A else lw
+            t = max(lw, 0.42 * W) if dark and np.count_nonzero(m) < 0.05 * A else lw
             core = morph(whole, cv2.MORPH_OPEN, t / 2)
             thin = m & ~cv2.dilate(core.astype(np.uint8), disc(3)).astype(bool)
             for q in comps(thin, 60) if dark else []:
@@ -229,7 +238,7 @@ def load(rgba: np.ndarray, colors: int = MAX_COLORS) -> Picture:
                     m = m & ~q
                     pic.regions.append(Region(0, q, color, True))
             for q in comps(m, 0.25 * MIN_AREA * A):
-                for v in [n & q for n in neck_cut(fill(q), A)] if not dark or q.sum() > 0.05 * A else [q]:
+                for v in [n & q for n in neck_cut(fill(q), A)] if not dark or np.count_nonzero(q) > 0.05 * A else [q]:
                     pic.regions.append(Region(0, v, color, False))
         meter.step(todo[i])
     if len(pic.regions) > MAX_REGIONS:
@@ -237,13 +246,13 @@ def load(rgba: np.ndarray, colors: int = MAX_COLORS) -> Picture:
     for k, r in enumerate(pic.regions):
         r.id = k
         r.measure()
-    meter.step(0.3)
+    meter.step(0.2)
     return pic
 
 
 def neck_cut(m: np.ndarray, A: float) -> list[np.ndarray]:
     """くびれでつながった 2 つの面(たれ耳と肩、前足とほおなど)を、くびれで切る。"""
-    if m.sum() < 0.02 * A:
+    if np.count_nonzero(m) < 0.02 * A:
         return [m]
     z = 4
     small = cv2.resize(m.astype(np.float32), None, fx=1 / z, fy=1 / z, interpolation=cv2.INTER_AREA) > 0.5
@@ -324,6 +333,23 @@ def cut(pic: Picture, cuts: list) -> Picture:
     return pic
 
 
+def settle(pic: Picture) -> Picture:
+    """保存して読み直したのと同じ形にそろえる(重なった所は、番号の大きいほうのもの)。"""
+    ids = np.full(pic.body.shape, -1, np.int16)
+    for r in pic.regions:
+        ids[r.mask] = r.id
+    return Picture(pic.rgb, pic.body, _split(ids, [r.color for r in pic.regions], [r.line for r in pic.regions]))
+
+
+def _split(ids, color, line) -> list:
+    out = []
+    for i, (c, l) in enumerate(zip(color, line)):
+        m = ids == i
+        if m.any():
+            out.append(Region(i, m, str(c), bool(l)).measure())
+    return out
+
+
 def save(pic: Picture, path) -> None:
     ids = np.full(pic.body.shape, -1, np.int16)
     for r in pic.regions:
@@ -334,8 +360,5 @@ def save(pic: Picture, path) -> None:
 def restore(path) -> Picture:
     with np.load(path, allow_pickle=False) as z:
         ids, pic = z["ids"], Picture(z["rgb"], z["body"])
-        for i, (c, l) in enumerate(zip(z["color"], z["line"])):
-            m = ids == i
-            if m.any():
-                pic.regions.append(Region(i, m, str(c), bool(l)).measure())
+        pic.regions = _split(ids, z["color"], z["line"])
     return pic
