@@ -1,8 +1,8 @@
 // 絵から PES を作る所。画面が固まらないように、別の係(Web Worker)で動かす。
 // 計算はすべてこのブラウザの中。絵もデータも外へは送らない。
-import { astar } from './astar.js';
+import { astar, field, lines, pick } from './astar.js?v=2';
 
-globalThis.sishuAstar = astar;
+Object.assign(globalThis, { sishuAstar: astar, sishuField: field, sishuLines: lines, sishuPick: pick });
 globalThis.sishuStep = (done, total) => say('progress', { done, total });
 const here = p => new URL(p, import.meta.url);
 const say = (type, more) => self.postMessage({ type, ...more });
@@ -39,6 +39,7 @@ from engine import job
 from engine.common import UserError, meter
 from js import sishuStep
 meter.out = sishuStep
+job.KEEP = True
 
 D = Path("${DIR}")
 
@@ -77,7 +78,7 @@ const JOBS = {
     const out = JSON.parse(run('sew', JSON.stringify(ask)));
     return out.ok ? { ...out, files: { 'preview.png': take('preview.png'), 'design.pes': take('design.pes') } } : out;
   },
-  drop() { wipe(); return { ok: true }; }
+  drop() { wipe(); py.runPython('job.forget()'); return { ok: true }; }
 };
 
 let line = Promise.resolve();

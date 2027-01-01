@@ -31,12 +31,12 @@ function tell() {
 /* ---- PES ができるまでの残り時間 ----
    作る係が「どこまで進んだか」を、基準の機械での秒(量)で知らせてくる。それに、このパソコンでの実際の速さ(量 1 あたり何秒か)を掛ける。
    速さは進みながら測り直す。前回の速さと準備の秒数だけを、このブラウザに覚えておく。 */
-const OPEN = 15, pace = { speed: +memo('sishu-speed') || 0, prep: +memo('sishu-prep') || 0 };
+const OPEN = 10, pace = { speed: +memo('sishu-pace') || 0, prep: +memo('sishu-prep') || 0 };
 let eta = null, lastSew = null;
 function memo(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } }
 function sewGuess() { // 縫うほうの量の見込み
   const z = (+$('#size').value / 70) ** 2;
-  return lastSew ? 8 + (lastSew.units - 8) * z / lastSew.z : 8 + 22 * z;
+  return lastSew ? 3 + (lastSew.units - 3) * z / lastSew.z : 4 + 7 * z;
 }
 function expect(units) { eta = { base: 0, done: 0, total: units, later: units - OPEN, marks: [], shown: null, label: null, at: Date.now(), from: Date.now() }; }
 function nextJob(units) { eta.base = eta.done; eta.total = eta.base + units; eta.later = 0; eta.sewing = true; }
@@ -47,21 +47,21 @@ function moved(m) {
   if (!m.done && eta.done > eta.base) { eta.base = eta.done; eta.later = 0; } // 止まったあとのやり直しでは、切り分けから続けて動く
   eta.done = eta.base + m.done;
   eta.marks.push([now, eta.done]);
-  if (!eta.sewing || m.done > 1.25) eta.total = eta.base + m.total + eta.later;
+  if (!eta.sewing || m.done > 0.35) eta.total = eta.base + m.total + eta.later;
 }
 function measured() { // このパソコンの速さ。全体を 2、直近を 1 の重みで
   const M = eta.marks, a = M[0], b = M[M.length - 1];
   if (!b || b[1] <= 0) return 0;
-  const c = M.find(q => q[1] >= b[1] - 8 && q[1] < b[1] - 2) || a;
+  const c = M.find(q => q[1] >= b[1] - 4 && q[1] < b[1] - 1) || a;
   return (2 * (b[0] - a[0]) / (b[1] - a[1]) + (b[0] - c[0]) / (b[1] - c[1])) / 3000;
 }
 function secondsLeft(now) {
   const d = eta.done, live = measured();
-  if (!pace.speed && d < 4) return null;
-  const v = pace.speed ? (live * d + pace.speed * 12) / (d + 12) : live;
+  if (!pace.speed && d < 2.5) return null;
+  const v = pace.speed ? (live * d + pace.speed * 6) / (d + 6) : live;
   if (!state.ready) return Math.max(2, pace.prep - (now - eta.from) / 1000) + eta.total * v;
   const last = eta.marks.length ? eta.marks[eta.marks.length - 1][0] : now;
-  return Math.max(0, eta.total - d - Math.min(3, (now - last) / 1000 / v)) * v;
+  return Math.max(0, eta.total - d - Math.min(2, (now - last) / 1000 / v)) * v;
 }
 function leftText() {
   const now = Date.now(), raw = secondsLeft(now);
@@ -75,7 +75,7 @@ function leftText() {
     else if (gap > Math.max(20, raw * 0.35)) eta.shown += gap / 2;
     else eta.shown += Math.min(gap, 0.8 * dt);
   }
-  const s = eta.shown, n = s > 57 ? Math.ceil(s / 10) * 10 : Math.ceil(s / 5) * 5;
+  const s = eta.shown, n = s > 57 ? Math.round(s / 10) * 10 : Math.max(5, Math.round(s / 5) * 5);
   if (eta.label === null || n < eta.label || n >= eta.label + 20) eta.label = n;
   const k = eta.label;
   return k <= 5 ? 'もうすぐ PES ができます' : 'PES ができるまで、あと約 ' + (k >= 60 ? Math.floor(k / 60) + '分' : '') + (k % 60 ? k % 60 + '秒' : '');
@@ -83,7 +83,7 @@ function leftText() {
 function arrived() { // 終わったら、次のために速さを覚える
   if (!eta || !eta.sewing) return;
   const v = measured(), a = eta.marks[0], b = eta.marks[eta.marks.length - 1];
-  if (v > 0) memo('sishu-speed', pace.speed = (b[0] - a[0]) / (b[1] - a[1]) / 1000);
+  if (v > 0) memo('sishu-pace', pace.speed = (b[0] - a[0]) / (b[1] - a[1]) / 1000);
   lastSew = { units: eta.done - eta.base, z: (+$('#size').value / 70) ** 2 };
 }
 
@@ -93,7 +93,7 @@ let mill = null, waits = new Map(), count = 0, state = { step: 1, ready: false, 
 function hire() {
   state = { step: 1, ready: false, broken: false };
   const t0 = Date.now();
-  mill = new Worker('./worker.js', { type: 'module' });
+  mill = new Worker('./worker.js?v=2', { type: 'module' });
   mill.onmessage = ({ data: m }) => {
     if (m.type === 'loading') state.step = m.step;
     if (m.type === 'ready') { state.ready = true; memo('sishu-prep', pace.prep = (Date.now() - t0) / 1000); }
