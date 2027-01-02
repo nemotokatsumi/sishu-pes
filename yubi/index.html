@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>ゆび刺しゅう（試作）</title>
+<meta name="claude:search" content="指で描いた形を刺しゅうデータにするスマホ向けの道具。部品ごとに畳縫い・放射縫い・サテンを選び、縫う順番を再生し、ミシン用の PES ファイルを受け取る。embroidery digitizer, drawing app.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#23335c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ゆび刺しゅう">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app" data-tab="draw">
+  <header>
+    <button id="works" class="quiet">作品</button>
+    <div id="info"><b id="size">0 × 0 mm</b><span id="saved"></span></div>
+    <button id="undo" class="icon" aria-label="元に戻す"><svg viewBox="0 0 24 24"><path d="M9 5 4 10l5 5M4 10h9.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+    <button id="redo" class="icon" aria-label="やり直す"><svg viewBox="0 0 24 24"><path d="m15 5 5 5-5 5M20 10h-9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+  </header>
+
+  <main id="stage">
+    <canvas id="cv" aria-label="刺しゅうの絵"></canvas>
+    <div id="empty">
+      <p><b>指で、ぐるっと形を描いてください</b>離すと、縫い目になります<small>試作です。縫う前に、試し縫いをしてください</small></p>
+      <button id="openSample">見本の犬を開く</button>
+      <button id="openPic">絵や写真をなぞる</button>
+    </div>
+    <button id="fit" class="icon" aria-label="全体を見る"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+    <p id="toast" role="status"></p>
+  </main>
+
+  <section id="panel">
+    <div data-for="draw">
+      <div class="row">
+        <div class="seg" id="tool" role="group" aria-label="描き方"><button value="area">形</button><button value="oval">まる</button><button value="line">線</button></div>
+        <button id="picBtn">下絵</button>
+      </div>
+      <div class="row">
+        <div class="seg" id="dStitch" role="group" aria-label="縫い方"><button value="tatami">畳縫い</button><button value="radial">放射縫い</button><button value="satin">サテン</button></div>
+        <label class="slide" id="dWidthBox">太さ <input type="range" id="dWidth" min="0.4" max="6" step="0.1"><output id="dWidthOut"></output></label>
+        <button id="dColor" class="chip"><i></i><span></span></button>
+      </div>
+    </div>
+
+    <div data-for="edit">
+      <p class="hint" id="noSel">直したい部品を、絵の中でさわってください。</p>
+      <div id="sel">
+        <div class="row">
+          <div class="seg" id="how" role="group" aria-label="直し方"><button value="move">動かす</button><button value="shape">形を直す</button></div>
+          <button id="eColor" class="chip"><i></i><span></span></button>
+        </div>
+        <div class="row" id="moveRow">
+          <div class="seg" id="eStitch" role="group" aria-label="縫い方"><button value="tatami">畳縫い</button><button value="radial">放射縫い</button><button value="satin">サテン</button></div>
+          <label class="slide" id="eWidthBox">太さ <input type="range" id="eWidth" min="0.4" max="6" step="0.1"><output id="eWidthOut"></output></label>
+        </div>
+        <div class="row" id="angleRow">
+          <label class="slide">糸の向き <input type="range" id="angle" min="0" max="175" step="5"><output id="angleOut"></output></label>
+        </div>
+        <div class="row" id="centerRow"><p class="hint">＋を動かすと、放射の中心が変わります。</p><button id="sameCenter">中心をそろえる</button></div>
+        <div class="row acts" id="partActs"><button id="mirror">左右コピー</button><button id="down">先に縫う</button><button id="up">後に縫う</button><button id="del" class="warn">消す</button></div>
+        <div class="row acts" id="nodeActs"><button id="addNode">点を足す</button><button id="delNode">点を消す</button><button id="cornerNode">角にする</button></div>
+      </div>
+    </div>
+
+    <div data-for="order">
+      <div class="row"><p class="hint" id="orderHint">上から順に縫います。</p><button id="play" class="main">縫う順を再生</button></div>
+      <ol id="list"></ol>
+    </div>
+
+    <div data-for="save">
+      <p id="sum"></p>
+      <ul id="warn"></ul>
+      <div class="row">
+        <label class="num">長い辺 <input id="long" type="number" inputmode="decimal" min="10" max="300" step="1"> mm</label>
+        <label class="num">枠 <select id="hoop"><option value="100x100">100 × 100</option><option value="130x180">130 × 180</option><option value="180x130">180 × 130</option><option value="200x200">200 × 200</option><option value="200x300">200 × 300</option><option value="300x200">300 × 200</option></select></label>
+      </div>
+      <div class="file"><p><b>ミシン用（PES）</b>これをパソコンやミシンへ</p><button id="pesShare" class="main">送る</button><button id="pesSave" class="main">保存</button></div>
+      <div class="file"><p><b>あとで直せるデータ</b>このページで開くと、部品ごとに直せます</p><button id="docShare">送る</button><button id="docSave">保存</button></div>
+    </div>
+  </section>
+
+  <section id="player">
+    <p id="now"><i></i><span></span></p>
+    <input type="range" id="seek" min="0" max="1" step="1" aria-label="縫った所まで">
+    <div class="row acts"><button id="prevC">前の糸</button><button id="toggle" class="main">止める</button><button id="nextC">次の糸</button><button id="speed">速さ ふつう</button><button id="endPlay">おわる</button></div>
+  </section>
+
+  <nav id="tabs" role="group" aria-label="画面"><button value="draw">描く</button><button value="edit">直す</button><button value="order">縫う順</button><button value="save">受け取る</button></nav>
+
+  <div id="shade"></div>
+  <section id="sheet" role="dialog" aria-modal="true"><div class="top"><h2></h2><button id="closeSheet">閉じる</button></div><div id="body"></div></section>
+  <input type="file" id="picFile" accept="image/*" hidden>
+  <input type="file" id="docFile" hidden>
+</div>
+<script src="clipper.js"></script>
+<script src="engine.js"></script>
+<script src="pes.js"></script>
+<script src="sample.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

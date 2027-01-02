@@ -1,0 +1,2 @@
+- `clipper.js`: JavaScript Clipper 6.4.2.2 (Angus Johnson / Timo), Boost Software License 1.0. http://www.boost.org/LICENSE_1_0.txt
+- `pes.js` の PES の並びは pyembroidery 1.5.1（MIT License, EmbroidePy） の書き出し方に合わせて書き直したもの。
